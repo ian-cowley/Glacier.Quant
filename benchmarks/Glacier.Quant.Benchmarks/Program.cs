@@ -2,6 +2,8 @@ using System;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics.X86;
+using Glacier.Quant.Calibration;
+using Glacier.Quant.Formats;
 using Glacier.Quant.Kernels;
 
 Console.WriteLine("================================================================================");
@@ -13,6 +15,8 @@ BenchmarkSylvesterFwht();
 BenchmarkPaleyAndKronecker();
 BenchmarkSwarStateDecode();
 BenchmarkTrellisTileDecodeAndMatVec();
+BenchmarkTriAttentionCalibrator();
+BenchmarkCsvSvdSidecarBuilder();
 
 static void BenchmarkSylvesterFwht()
 {
@@ -158,4 +162,68 @@ static void BenchmarkTrellisTileDecodeAndMatVec()
         double gWeightsMv = ((double)rows * k / 1e9) / (mvMs / 1000.0);
         Console.WriteLine($"  TRL{bits}: DecodeTileInt8={decMs:F2} ms ({gWeightsDec:F2} Gw/s) | TileMatVecAdd={mvMs:F2} ms ({gWeightsMv:F2} Gw/s)");
     }
+}
+
+static void BenchmarkTriAttentionCalibrator()
+{
+    Console.WriteLine("\n[5] TriAttention Calibrator (arXiv:2604.04921, L=16, H_kv=4, H_q=32, D=128, ropeDim=64, 512 tokens):");
+    const int tokens = 512;
+    const int layers = 16;
+    const int kvHeads = 4;
+    const int qHeads = 32;
+    const int headDim = 128;
+    const int ropeDim = 64;
+
+    float[] qBatch = new float[tokens * layers * qHeads * headDim];
+    var rng = new Random(42);
+    for (int i = 0; i < qBatch.Length; i++)
+        qBatch[i] = (float)(rng.NextDouble() * 2.0 - 1.0);
+
+    var warm = TriAttentionCalibrator.Calibrate(qBatch, 8, layers, kvHeads, qHeads, headDim, ropeDim);
+    var sw = Stopwatch.StartNew();
+    TriAttentionCalibrationResult cal = TriAttentionCalibrator.Calibrate(qBatch, tokens, layers, kvHeads, qHeads, headDim, ropeDim);
+    sw.Stop();
+
+    using var ms = new System.IO.MemoryStream();
+    cal.WriteSidecar(ms);
+    double tokPerSec = tokens / sw.Elapsed.TotalSeconds;
+    Console.WriteLine($"  Calibrate 512 tokens (262,144 Q-head vectors): {sw.Elapsed.TotalMilliseconds:F2} ms ({tokPerSec:F0} tok/s) | Sidecar={ms.Length / 1024.0:F1} KB");
+}
+
+static void BenchmarkCsvSvdSidecarBuilder()
+{
+    Console.WriteLine("\n[6] CsvSvdSidecarBuilder (4096 x 512, rank=64, C=256, STXCSV64 + exactness verification):");
+    const int vocab = 4096;
+    const int dim = 512;
+    const int rank = 64;
+    const int clusters = 256;
+
+    float[] basis = new float[rank * dim];
+    var rng = new Random(99);
+    for (int i = 0; i < basis.Length; i++)
+        basis[i] = (float)(rng.NextDouble() * 0.4 - 0.2);
+
+    float[] w = new float[vocab * dim];
+    for (int v = 0; v < vocab; v++)
+    {
+        int c = v % clusters;
+        for (int r = 0; r < rank; r++)
+        {
+            float coeff = (float)(rng.NextDouble() * 2.0 - 1.0);
+            for (int d = 0; d < dim; d++)
+                w[v * dim + d] += coeff * basis[r * dim + d];
+        }
+        for (int d = 0; d < dim; d++)
+            w[v * dim + d] += ((c * 17 + d) % 13 - 6) * 0.04f + (float)(rng.NextDouble() * 0.06 - 0.03);
+    }
+
+    var opts = new CsvSvdBuildOptions { Rank = rank, NumClusters = clusters, KMeansIterations = 8, Seed = 42 };
+    _ = CsvSvdSidecarBuilder.Build(w.AsSpan(0, 256 * dim).ToArray(), 256, dim, new CsvSvdBuildOptions { Rank = 64, NumClusters = 32, KMeansIterations = 4 });
+
+    var sw = Stopwatch.StartNew();
+    CsvSvdSidecar sidecar = CsvSvdSidecarBuilder.Build(w, vocab, dim, opts);
+    sw.Stop();
+
+    CsvSvdVerificationReport rep = sidecar.VerifySoundness(w, numTests: 16, seed: 7);
+    Console.WriteLine($"  Build STXCSV64: {sw.Elapsed.TotalMilliseconds:F1} ms | Violations={rep.BoundViolations} | Exact={rep.ExactGreedyMatches}/{rep.NumTests} | MeanEval={rep.MeanEvaluatedFraction:P2}");
 }

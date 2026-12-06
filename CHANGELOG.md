@@ -2,6 +2,12 @@
 
 All notable changes to `Glacier.Quant` are documented here.
 
+## v1.5.0
+
+- Added `TriAttentionCalibrator` (arXiv:2604.04921) for offline pre-RoPE Q center (`q_center[L, H_kv, rope_dim]`) and Mean Resultant Length (`r_freq[L, H_kv, rope_dim/2]`) calibration with GQA `H_kv` pooling, SplitHalf/Interleaved pairing, partial-RoPE/NoPE support, `GLTRIA01` binary sidecar export, `triattention.*` GGUF KV metadata export, and NativeAOT JSON serialization.
+- Added `CsvSvdSidecarBuilder` implementing canonical `STXCSV64` v1 sidecar generation (`V_r`, Q8_0 `W_tilde` + `delta`, FP16 centroids, `rho`, `R_c`) and `FloatToHalfCeil` ceiling-rounded FP16 residual norm bounds for zero-false-negative branch-and-bound pruning.
+- Accelerated `HadamardTransform` with AVX-512/AVX2 8-ZMM `h=1..64` + radix-4 outer Sylvester FWHT (`2.13x–2.47x` speedup) and 4-row-tiled `CrossPaleySimd` Kronecker transforms (`3.84x–4.76x` speedup), bit-exact with scalar.
+
 ## v1.4.2
 
 - Aligned the `FP8_E4M3` GGUF tensor type ID to canonical `43u` while retaining legacy `104u` read compatibility.

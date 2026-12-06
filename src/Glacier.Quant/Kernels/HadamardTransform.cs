@@ -62,17 +62,11 @@ public static unsafe class HadamardTransform
         {
             if (Avx512F.IsSupported && blockLen >= 16)
             {
-                for (int offset = 0; offset < data.Length; offset += blockLen)
-                {
-                    FwhtBlockAvx512(pData + offset, blockLen, scale);
-                }
+                FwhtSylvesterAllBlocksAvx512(pData, data.Length, blockLen, scale);
             }
             else if (Avx2.IsSupported && blockLen >= 16)
             {
-                for (int offset = 0; offset < data.Length; offset += blockLen)
-                {
-                    FwhtBlockAvx2(pData + offset, blockLen, scale);
-                }
+                FwhtSylvesterAllBlocksAvx2(pData, data.Length, blockLen, scale);
             }
             else
             {
@@ -135,93 +129,161 @@ public static unsafe class HadamardTransform
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static void FwhtBlockAvx2(float* u, int blockLen, float scale)
+    private static void FwhtSylvesterAllBlocksAvx2(float* pData, int totalLen, int blockLen, float scale)
     {
         var sign1 = Vector256.Create(0f, -0.0f, 0f, -0.0f, 0f, -0.0f, 0f, -0.0f);
         var sign2 = Vector256.Create(0f, 0f, -0.0f, -0.0f, 0f, 0f, -0.0f, -0.0f);
         var sign4 = Vector256.Create(0f, 0f, 0f, 0f, -0.0f, -0.0f, -0.0f, -0.0f);
         var vScale = Vector256.Create(scale);
 
-        // Fused in-register stages h = 1, 2, 4, 8 across 16-float chunks
-        bool scaleInFirstPass = blockLen == 16;
-        for (int i = 0; i < blockLen; i += 16)
+        for (int offset = 0; offset < totalLen; offset += blockLen)
         {
-            var v0 = Vector256.Load(u + i);
-            var v1 = Vector256.Load(u + i + 8);
-
-            // h = 1
-            v0 = Avx.Add(Avx.Xor(v0, sign1), Avx.Permute(v0, 0xB1));
-            v1 = Avx.Add(Avx.Xor(v1, sign1), Avx.Permute(v1, 0xB1));
-
-            // h = 2
-            v0 = Avx.Add(Avx.Xor(v0, sign2), Avx.Permute(v0, 0x4E));
-            v1 = Avx.Add(Avx.Xor(v1, sign2), Avx.Permute(v1, 0x4E));
-
-            // h = 4
-            v0 = Avx.Add(Avx.Xor(v0, sign4), Avx2.Permute2x128(v0, v0, 0x01));
-            v1 = Avx.Add(Avx.Xor(v1, sign4), Avx2.Permute2x128(v1, v1, 0x01));
-
-            // h = 8
-            var t0 = Avx.Add(v0, v1);
-            var t1 = Avx.Subtract(v0, v1);
-
-            if (scaleInFirstPass)
+            float* u = pData + offset;
+            if (blockLen == 16)
             {
-                Vector256.Store(Avx.Multiply(t0, vScale), u + i);
-                Vector256.Store(Avx.Multiply(t1, vScale), u + i + 8);
+                var v0 = Vector256.Load(u);
+                var v1 = Vector256.Load(u + 8);
+                v0 = Avx.Add(Avx.Xor(v0, sign1), Avx.Permute(v0, 0xB1));
+                v1 = Avx.Add(Avx.Xor(v1, sign1), Avx.Permute(v1, 0xB1));
+                v0 = Avx.Add(Avx.Xor(v0, sign2), Avx.Permute(v0, 0x4E));
+                v1 = Avx.Add(Avx.Xor(v1, sign2), Avx.Permute(v1, 0x4E));
+                v0 = Avx.Add(Avx.Xor(v0, sign4), Avx2.Permute2x128(v0, v0, 0x01));
+                v1 = Avx.Add(Avx.Xor(v1, sign4), Avx2.Permute2x128(v1, v1, 0x01));
+                Vector256.Store(Avx.Multiply(Avx.Add(v0, v1), vScale), u);
+                Vector256.Store(Avx.Multiply(Avx.Subtract(v0, v1), vScale), u + 8);
+                continue;
             }
-            else
-            {
-                Vector256.Store(t0, u + i);
-                Vector256.Store(t1, u + i + 8);
-            }
-        }
 
-        if (scaleInFirstPass) return;
-
-        // Outer stages h = 16, 32, ..., blockLen / 2
-        for (int h = 16; h < blockLen; h <<= 1)
-        {
-            int step = h << 1;
-            if (step == blockLen)
+            // Fused in-register stages h = 1, 2, 4, 8, 16 across 32-float chunks
+            bool scaleAt32 = blockLen == 32;
+            for (int i = 0; i < blockLen; i += 32)
             {
-                // Final stage: fuse normalization multiply to avoid an extra memory pass
-                for (int j = 0; j < h; j += 16)
+                var v0 = Vector256.Load(u + i);
+                var v1 = Vector256.Load(u + i + 8);
+                var v2 = Vector256.Load(u + i + 16);
+                var v3 = Vector256.Load(u + i + 24);
+
+                v0 = Avx.Add(Avx.Xor(v0, sign1), Avx.Permute(v0, 0xB1));
+                v1 = Avx.Add(Avx.Xor(v1, sign1), Avx.Permute(v1, 0xB1));
+                v2 = Avx.Add(Avx.Xor(v2, sign1), Avx.Permute(v2, 0xB1));
+                v3 = Avx.Add(Avx.Xor(v3, sign1), Avx.Permute(v3, 0xB1));
+
+                v0 = Avx.Add(Avx.Xor(v0, sign2), Avx.Permute(v0, 0x4E));
+                v1 = Avx.Add(Avx.Xor(v1, sign2), Avx.Permute(v1, 0x4E));
+                v2 = Avx.Add(Avx.Xor(v2, sign2), Avx.Permute(v2, 0x4E));
+                v3 = Avx.Add(Avx.Xor(v3, sign2), Avx.Permute(v3, 0x4E));
+
+                v0 = Avx.Add(Avx.Xor(v0, sign4), Avx2.Permute2x128(v0, v0, 0x01));
+                v1 = Avx.Add(Avx.Xor(v1, sign4), Avx2.Permute2x128(v1, v1, 0x01));
+                v2 = Avx.Add(Avx.Xor(v2, sign4), Avx2.Permute2x128(v2, v2, 0x01));
+                v3 = Avx.Add(Avx.Xor(v3, sign4), Avx2.Permute2x128(v3, v3, 0x01));
+
+                // h = 8
+                var a0 = Avx.Add(v0, v1);
+                var a1 = Avx.Subtract(v0, v1);
+                var a2 = Avx.Add(v2, v3);
+                var a3 = Avx.Subtract(v2, v3);
+
+                // h = 16
+                var b0 = Avx.Add(a0, a2);
+                var b1 = Avx.Add(a1, a3);
+                var b2 = Avx.Subtract(a0, a2);
+                var b3 = Avx.Subtract(a1, a3);
+
+                if (scaleAt32)
                 {
-                    var a0 = Vector256.Load(u + j);
-                    var b0 = Vector256.Load(u + j + h);
-                    var a1 = Vector256.Load(u + j + 8);
-                    var b1 = Vector256.Load(u + j + h + 8);
-
-                    Vector256.Store(Avx.Multiply(Avx.Add(a0, b0), vScale), u + j);
-                    Vector256.Store(Avx.Multiply(Avx.Subtract(a0, b0), vScale), u + j + h);
-                    Vector256.Store(Avx.Multiply(Avx.Add(a1, b1), vScale), u + j + 8);
-                    Vector256.Store(Avx.Multiply(Avx.Subtract(a1, b1), vScale), u + j + h + 8);
+                    Vector256.Store(Avx.Multiply(b0, vScale), u + i);
+                    Vector256.Store(Avx.Multiply(b1, vScale), u + i + 8);
+                    Vector256.Store(Avx.Multiply(b2, vScale), u + i + 16);
+                    Vector256.Store(Avx.Multiply(b3, vScale), u + i + 24);
+                }
+                else
+                {
+                    Vector256.Store(b0, u + i);
+                    Vector256.Store(b1, u + i + 8);
+                    Vector256.Store(b2, u + i + 16);
+                    Vector256.Store(b3, u + i + 24);
                 }
             }
-            else
-            {
-                for (int i = 0; i < blockLen; i += step)
-                {
-                    for (int j = i; j < i + h; j += 16)
-                    {
-                        var a0 = Vector256.Load(u + j);
-                        var b0 = Vector256.Load(u + j + h);
-                        var a1 = Vector256.Load(u + j + 8);
-                        var b1 = Vector256.Load(u + j + h + 8);
 
-                        Vector256.Store(Avx.Add(a0, b0), u + j);
-                        Vector256.Store(Avx.Subtract(a0, b0), u + j + h);
-                        Vector256.Store(Avx.Add(a1, b1), u + j + 8);
-                        Vector256.Store(Avx.Subtract(a1, b1), u + j + h + 8);
+            if (scaleAt32) continue;
+
+            // Outer radix-4 stages h, 2h starting at h = 32
+            int h = 32;
+            while ((h << 2) <= blockLen)
+            {
+                int step4 = h << 2;
+                bool isFinal = step4 == blockLen;
+                for (int i = 0; i < blockLen; i += step4)
+                {
+                    for (int j = i; j < i + h; j += 8)
+                    {
+                        var x0 = Vector256.Load(u + j);
+                        var x1 = Vector256.Load(u + j + h);
+                        var x2 = Vector256.Load(u + j + (h << 1));
+                        var x3 = Vector256.Load(u + j + h * 3);
+
+                        var t0 = Avx.Add(x0, x1);
+                        var t1 = Avx.Subtract(x0, x1);
+                        var t2 = Avx.Add(x2, x3);
+                        var t3 = Avx.Subtract(x2, x3);
+
+                        var o0 = Avx.Add(t0, t2);
+                        var o1 = Avx.Add(t1, t3);
+                        var o2 = Avx.Subtract(t0, t2);
+                        var o3 = Avx.Subtract(t1, t3);
+
+                        if (isFinal)
+                        {
+                            Vector256.Store(Avx.Multiply(o0, vScale), u + j);
+                            Vector256.Store(Avx.Multiply(o1, vScale), u + j + h);
+                            Vector256.Store(Avx.Multiply(o2, vScale), u + j + (h << 1));
+                            Vector256.Store(Avx.Multiply(o3, vScale), u + j + h * 3);
+                        }
+                        else
+                        {
+                            Vector256.Store(o0, u + j);
+                            Vector256.Store(o1, u + j + h);
+                            Vector256.Store(o2, u + j + (h << 1));
+                            Vector256.Store(o3, u + j + h * 3);
+                        }
                     }
+                }
+                h = step4;
+            }
+
+            if (h < blockLen)
+            {
+                for (int j = 0; j < h; j += 8)
+                {
+                    var a = Vector256.Load(u + j);
+                    var b = Vector256.Load(u + j + h);
+                    Vector256.Store(Avx.Multiply(Avx.Add(a, b), vScale), u + j);
+                    Vector256.Store(Avx.Multiply(Avx.Subtract(a, b), vScale), u + j + h);
                 }
             }
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector512<float> Fwht16InRegAvx512(
+        Vector512<float> v,
+        Vector512<uint> sign1,
+        Vector512<uint> sign2,
+        Vector512<uint> sign4,
+        Vector512<uint> sign8,
+        Vector512<int> perm4,
+        Vector512<int> perm8)
+    {
+        v = Avx512F.Add(Avx512F.Xor(v.AsUInt32(), sign1).AsSingle(), Avx512F.Shuffle(v, v, 0xB1));
+        v = Avx512F.Add(Avx512F.Xor(v.AsUInt32(), sign2).AsSingle(), Avx512F.Shuffle(v, v, 0x4E));
+        v = Avx512F.Add(Avx512F.Xor(v.AsUInt32(), sign4).AsSingle(), Vector512.Shuffle(v, perm4));
+        v = Avx512F.Add(Avx512F.Xor(v.AsUInt32(), sign8).AsSingle(), Vector512.Shuffle(v, perm8));
+        return v;
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static void FwhtBlockAvx512(float* u, int blockLen, float scale)
+    private static void FwhtSylvesterAllBlocksAvx512(float* pData, int totalLen, int blockLen, float scale)
     {
         var sign1 = Vector512.Create(
             0x00000000u, 0x80000000u, 0x00000000u, 0x80000000u,
@@ -248,36 +310,148 @@ public static unsafe class HadamardTransform
         var perm8 = Vector512.Create(8, 9, 10, 11, 12, 13, 14, 15, 0, 1, 2, 3, 4, 5, 6, 7);
         var vScale = Vector512.Create(scale);
 
-        bool scaleInFirstPass = blockLen == 16;
-        for (int i = 0; i < blockLen; i += 16)
+        for (int offset = 0; offset < totalLen; offset += blockLen)
         {
-            var v = Vector512.Load(u + i);
+            float* u = pData + offset;
 
-            // h = 1
-            v = Avx512F.Add(Avx512F.Xor(v.AsUInt32(), sign1).AsSingle(), Avx512F.Shuffle(v, v, 0xB1));
-            // h = 2
-            v = Avx512F.Add(Avx512F.Xor(v.AsUInt32(), sign2).AsSingle(), Avx512F.Shuffle(v, v, 0x4E));
-            // h = 4
-            v = Avx512F.Add(Avx512F.Xor(v.AsUInt32(), sign4).AsSingle(), Vector512.Shuffle(v, perm4));
-            // h = 8
-            v = Avx512F.Add(Avx512F.Xor(v.AsUInt32(), sign8).AsSingle(), Vector512.Shuffle(v, perm8));
-
-            if (scaleInFirstPass)
+            if (blockLen == 16)
             {
-                Vector512.Store(Avx512F.Multiply(v, vScale), u + i);
+                var v = Fwht16InRegAvx512(Vector512.Load(u), sign1, sign2, sign4, sign8, perm4, perm8);
+                Vector512.Store(Avx512F.Multiply(v, vScale), u);
+                continue;
             }
-            else
+
+            if (blockLen == 32)
             {
-                Vector512.Store(v, u + i);
+                var v0 = Fwht16InRegAvx512(Vector512.Load(u), sign1, sign2, sign4, sign8, perm4, perm8);
+                var v1 = Fwht16InRegAvx512(Vector512.Load(u + 16), sign1, sign2, sign4, sign8, perm4, perm8);
+                Vector512.Store(Avx512F.Multiply(Avx512F.Add(v0, v1), vScale), u);
+                Vector512.Store(Avx512F.Multiply(Avx512F.Subtract(v0, v1), vScale), u + 16);
+                continue;
             }
-        }
 
-        if (scaleInFirstPass) return;
+            if (blockLen == 64)
+            {
+                var v0 = Fwht16InRegAvx512(Vector512.Load(u), sign1, sign2, sign4, sign8, perm4, perm8);
+                var v1 = Fwht16InRegAvx512(Vector512.Load(u + 16), sign1, sign2, sign4, sign8, perm4, perm8);
+                var v2 = Fwht16InRegAvx512(Vector512.Load(u + 32), sign1, sign2, sign4, sign8, perm4, perm8);
+                var v3 = Fwht16InRegAvx512(Vector512.Load(u + 48), sign1, sign2, sign4, sign8, perm4, perm8);
 
-        for (int h = 16; h < blockLen; h <<= 1)
-        {
-            int step = h << 1;
-            if (step == blockLen)
+                var t0 = Avx512F.Add(v0, v1);
+                var t1 = Avx512F.Subtract(v0, v1);
+                var t2 = Avx512F.Add(v2, v3);
+                var t3 = Avx512F.Subtract(v2, v3);
+
+                Vector512.Store(Avx512F.Multiply(Avx512F.Add(t0, t2), vScale), u);
+                Vector512.Store(Avx512F.Multiply(Avx512F.Add(t1, t3), vScale), u + 16);
+                Vector512.Store(Avx512F.Multiply(Avx512F.Subtract(t0, t2), vScale), u + 32);
+                Vector512.Store(Avx512F.Multiply(Avx512F.Subtract(t1, t3), vScale), u + 48);
+                continue;
+            }
+
+            // blockLen >= 128: fuse 7 stages (h = 1, 2, 4, 8, 16, 32, 64) in 8 ZMM registers!
+            bool scaleAt128 = blockLen == 128;
+            for (int i = 0; i < blockLen; i += 128)
+            {
+                float* p = u + i;
+                var v0 = Fwht16InRegAvx512(Vector512.Load(p), sign1, sign2, sign4, sign8, perm4, perm8);
+                var v1 = Fwht16InRegAvx512(Vector512.Load(p + 16), sign1, sign2, sign4, sign8, perm4, perm8);
+                var v2 = Fwht16InRegAvx512(Vector512.Load(p + 32), sign1, sign2, sign4, sign8, perm4, perm8);
+                var v3 = Fwht16InRegAvx512(Vector512.Load(p + 48), sign1, sign2, sign4, sign8, perm4, perm8);
+                var v4 = Fwht16InRegAvx512(Vector512.Load(p + 64), sign1, sign2, sign4, sign8, perm4, perm8);
+                var v5 = Fwht16InRegAvx512(Vector512.Load(p + 80), sign1, sign2, sign4, sign8, perm4, perm8);
+                var v6 = Fwht16InRegAvx512(Vector512.Load(p + 96), sign1, sign2, sign4, sign8, perm4, perm8);
+                var v7 = Fwht16InRegAvx512(Vector512.Load(p + 112), sign1, sign2, sign4, sign8, perm4, perm8);
+
+                // h = 16
+                var a0 = Avx512F.Add(v0, v1); var a1 = Avx512F.Subtract(v0, v1);
+                var a2 = Avx512F.Add(v2, v3); var a3 = Avx512F.Subtract(v2, v3);
+                var a4 = Avx512F.Add(v4, v5); var a5 = Avx512F.Subtract(v4, v5);
+                var a6 = Avx512F.Add(v6, v7); var a7 = Avx512F.Subtract(v6, v7);
+
+                // h = 32
+                var b0 = Avx512F.Add(a0, a2); var b1 = Avx512F.Add(a1, a3);
+                var b2 = Avx512F.Subtract(a0, a2); var b3 = Avx512F.Subtract(a1, a3);
+                var b4 = Avx512F.Add(a4, a6); var b5 = Avx512F.Add(a5, a7);
+                var b6 = Avx512F.Subtract(a4, a6); var b7 = Avx512F.Subtract(a5, a7);
+
+                // h = 64
+                var c0 = Avx512F.Add(b0, b4); var c1 = Avx512F.Add(b1, b5);
+                var c2 = Avx512F.Add(b2, b6); var c3 = Avx512F.Add(b3, b7);
+                var c4 = Avx512F.Subtract(b0, b4); var c5 = Avx512F.Subtract(b1, b5);
+                var c6 = Avx512F.Subtract(b2, b6); var c7 = Avx512F.Subtract(b3, b7);
+
+                if (scaleAt128)
+                {
+                    Vector512.Store(Avx512F.Multiply(c0, vScale), p);
+                    Vector512.Store(Avx512F.Multiply(c1, vScale), p + 16);
+                    Vector512.Store(Avx512F.Multiply(c2, vScale), p + 32);
+                    Vector512.Store(Avx512F.Multiply(c3, vScale), p + 48);
+                    Vector512.Store(Avx512F.Multiply(c4, vScale), p + 64);
+                    Vector512.Store(Avx512F.Multiply(c5, vScale), p + 80);
+                    Vector512.Store(Avx512F.Multiply(c6, vScale), p + 96);
+                    Vector512.Store(Avx512F.Multiply(c7, vScale), p + 112);
+                }
+                else
+                {
+                    Vector512.Store(c0, p);
+                    Vector512.Store(c1, p + 16);
+                    Vector512.Store(c2, p + 32);
+                    Vector512.Store(c3, p + 48);
+                    Vector512.Store(c4, p + 64);
+                    Vector512.Store(c5, p + 80);
+                    Vector512.Store(c6, p + 96);
+                    Vector512.Store(c7, p + 112);
+                }
+            }
+
+            if (scaleAt128) continue;
+
+            // Outer radix-4 stages (h, 2h) starting at h = 128
+            int h = 128;
+            while ((h << 2) <= blockLen)
+            {
+                int step4 = h << 2;
+                bool isFinal = step4 == blockLen;
+                for (int i = 0; i < blockLen; i += step4)
+                {
+                    for (int j = i; j < i + h; j += 16)
+                    {
+                        var x0 = Vector512.Load(u + j);
+                        var x1 = Vector512.Load(u + j + h);
+                        var x2 = Vector512.Load(u + j + (h << 1));
+                        var x3 = Vector512.Load(u + j + h * 3);
+
+                        var t0 = Avx512F.Add(x0, x1);
+                        var t1 = Avx512F.Subtract(x0, x1);
+                        var t2 = Avx512F.Add(x2, x3);
+                        var t3 = Avx512F.Subtract(x2, x3);
+
+                        var o0 = Avx512F.Add(t0, t2);
+                        var o1 = Avx512F.Add(t1, t3);
+                        var o2 = Avx512F.Subtract(t0, t2);
+                        var o3 = Avx512F.Subtract(t1, t3);
+
+                        if (isFinal)
+                        {
+                            Vector512.Store(Avx512F.Multiply(o0, vScale), u + j);
+                            Vector512.Store(Avx512F.Multiply(o1, vScale), u + j + h);
+                            Vector512.Store(Avx512F.Multiply(o2, vScale), u + j + (h << 1));
+                            Vector512.Store(Avx512F.Multiply(o3, vScale), u + j + h * 3);
+                        }
+                        else
+                        {
+                            Vector512.Store(o0, u + j);
+                            Vector512.Store(o1, u + j + h);
+                            Vector512.Store(o2, u + j + (h << 1));
+                            Vector512.Store(o3, u + j + h * 3);
+                        }
+                    }
+                }
+                h = step4;
+            }
+
+            if (h < blockLen)
             {
                 for (int j = 0; j < h; j += 16)
                 {
@@ -285,19 +459,6 @@ public static unsafe class HadamardTransform
                     var b = Vector512.Load(u + j + h);
                     Vector512.Store(Avx512F.Multiply(Avx512F.Add(a, b), vScale), u + j);
                     Vector512.Store(Avx512F.Multiply(Avx512F.Subtract(a, b), vScale), u + j + h);
-                }
-            }
-            else
-            {
-                for (int i = 0; i < blockLen; i += step)
-                {
-                    for (int j = i; j < i + h; j += 16)
-                    {
-                        var a = Vector512.Load(u + j);
-                        var b = Vector512.Load(u + j + h);
-                        Vector512.Store(Avx512F.Add(a, b), u + j);
-                        Vector512.Store(Avx512F.Subtract(a, b), u + j + h);
-                    }
                 }
             }
         }
@@ -424,61 +585,135 @@ public static unsafe class HadamardTransform
         fixed (float* pIn = input)
         fixed (float* pOut = output)
         {
-            for (int a = 0; a < m; a++)
+            if (Avx512F.IsSupported && run >= 16)
             {
-                float* o = pOut + a * run;
-                new Span<float>(o, run).Clear();
+                var vScale = Vector512.Create(scale);
+                int j = 0;
+                for (; j <= run - 16; j += 16)
+                {
+                    int a = 0;
+                    for (; a <= m - 4; a += 4)
+                    {
+                        var acc0 = Vector512<float>.Zero;
+                        var acc1 = Vector512<float>.Zero;
+                        var acc2 = Vector512<float>.Zero;
+                        var acc3 = Vector512<float>.Zero;
 
+                        for (int b = 0; b < m; b++)
+                        {
+                            var vx = Vector512.Load(pIn + b * run + j);
+                            int s0 = transpose ? h[b * m + a] : h[a * m + b];
+                            int s1 = transpose ? h[b * m + (a + 1)] : h[(a + 1) * m + b];
+                            int s2 = transpose ? h[b * m + (a + 2)] : h[(a + 2) * m + b];
+                            int s3 = transpose ? h[b * m + (a + 3)] : h[(a + 3) * m + b];
+
+                            acc0 = s0 > 0 ? Avx512F.Add(acc0, vx) : Avx512F.Subtract(acc0, vx);
+                            acc1 = s1 > 0 ? Avx512F.Add(acc1, vx) : Avx512F.Subtract(acc1, vx);
+                            acc2 = s2 > 0 ? Avx512F.Add(acc2, vx) : Avx512F.Subtract(acc2, vx);
+                            acc3 = s3 > 0 ? Avx512F.Add(acc3, vx) : Avx512F.Subtract(acc3, vx);
+                        }
+
+                        Vector512.Store(Avx512F.Multiply(acc0, vScale), pOut + a * run + j);
+                        Vector512.Store(Avx512F.Multiply(acc1, vScale), pOut + (a + 1) * run + j);
+                        Vector512.Store(Avx512F.Multiply(acc2, vScale), pOut + (a + 2) * run + j);
+                        Vector512.Store(Avx512F.Multiply(acc3, vScale), pOut + (a + 3) * run + j);
+                    }
+
+                    for (; a < m; a++)
+                    {
+                        var acc = Vector512<float>.Zero;
+                        for (int b = 0; b < m; b++)
+                        {
+                            var vx = Vector512.Load(pIn + b * run + j);
+                            int s = transpose ? h[b * m + a] : h[a * m + b];
+                            acc = s > 0 ? Avx512F.Add(acc, vx) : Avx512F.Subtract(acc, vx);
+                        }
+                        Vector512.Store(Avx512F.Multiply(acc, vScale), pOut + a * run + j);
+                    }
+                }
+
+                if (j < run)
+                {
+                    CrossPaleyScalarTail(pIn, pOut, h, m, run, j, transpose, scale);
+                }
+                return;
+            }
+
+            if (Avx2.IsSupported && run >= 8)
+            {
+                var vScale = Vector256.Create(scale);
+                int j = 0;
+                for (; j <= run - 8; j += 8)
+                {
+                    int a = 0;
+                    for (; a <= m - 4; a += 4)
+                    {
+                        var acc0 = Vector256<float>.Zero;
+                        var acc1 = Vector256<float>.Zero;
+                        var acc2 = Vector256<float>.Zero;
+                        var acc3 = Vector256<float>.Zero;
+
+                        for (int b = 0; b < m; b++)
+                        {
+                            var vx = Vector256.Load(pIn + b * run + j);
+                            int s0 = transpose ? h[b * m + a] : h[a * m + b];
+                            int s1 = transpose ? h[b * m + (a + 1)] : h[(a + 1) * m + b];
+                            int s2 = transpose ? h[b * m + (a + 2)] : h[(a + 2) * m + b];
+                            int s3 = transpose ? h[b * m + (a + 3)] : h[(a + 3) * m + b];
+
+                            acc0 = s0 > 0 ? Avx.Add(acc0, vx) : Avx.Subtract(acc0, vx);
+                            acc1 = s1 > 0 ? Avx.Add(acc1, vx) : Avx.Subtract(acc1, vx);
+                            acc2 = s2 > 0 ? Avx.Add(acc2, vx) : Avx.Subtract(acc2, vx);
+                            acc3 = s3 > 0 ? Avx.Add(acc3, vx) : Avx.Subtract(acc3, vx);
+                        }
+
+                        Vector256.Store(Avx.Multiply(acc0, vScale), pOut + a * run + j);
+                        Vector256.Store(Avx.Multiply(acc1, vScale), pOut + (a + 1) * run + j);
+                        Vector256.Store(Avx.Multiply(acc2, vScale), pOut + (a + 2) * run + j);
+                        Vector256.Store(Avx.Multiply(acc3, vScale), pOut + (a + 3) * run + j);
+                    }
+
+                    for (; a < m; a++)
+                    {
+                        var acc = Vector256<float>.Zero;
+                        for (int b = 0; b < m; b++)
+                        {
+                            var vx = Vector256.Load(pIn + b * run + j);
+                            int s = transpose ? h[b * m + a] : h[a * m + b];
+                            acc = s > 0 ? Avx.Add(acc, vx) : Avx.Subtract(acc, vx);
+                        }
+                        Vector256.Store(Avx.Multiply(acc, vScale), pOut + a * run + j);
+                    }
+                }
+
+                if (j < run)
+                {
+                    CrossPaleyScalarTail(pIn, pOut, h, m, run, j, transpose, scale);
+                }
+                return;
+            }
+
+            CrossPaleyScalarTail(pIn, pOut, h, m, run, 0, transpose, scale);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static void CrossPaleyScalarTail(
+        float* pIn, float* pOut, sbyte[] h, int m, int run, int startJ, bool transpose, float scale)
+    {
+        for (int a = 0; a < m; a++)
+        {
+            float* o = pOut + a * run;
+            for (int j = startJ; j < run; j++)
+            {
+                float acc = 0f;
                 for (int b = 0; b < m; b++)
                 {
                     int s = transpose ? h[b * m + a] : h[a * m + b];
-                    float* x = pIn + b * run;
-                    int j = 0;
-
-                    if (s > 0)
-                    {
-                        if (Avx512F.IsSupported && run >= 16)
-                        {
-                            for (; j <= run - 16; j += 16)
-                                Vector512.Store(Avx512F.Add(Vector512.Load(o + j), Vector512.Load(x + j)), o + j);
-                        }
-                        else if (Avx2.IsSupported && run >= 8)
-                        {
-                            for (; j <= run - 8; j += 8)
-                                Vector256.Store(Avx.Add(Vector256.Load(o + j), Vector256.Load(x + j)), o + j);
-                        }
-                        for (; j < run; j++) o[j] += x[j];
-                    }
-                    else
-                    {
-                        if (Avx512F.IsSupported && run >= 16)
-                        {
-                            for (; j <= run - 16; j += 16)
-                                Vector512.Store(Avx512F.Subtract(Vector512.Load(o + j), Vector512.Load(x + j)), o + j);
-                        }
-                        else if (Avx2.IsSupported && run >= 8)
-                        {
-                            for (; j <= run - 8; j += 8)
-                                Vector256.Store(Avx.Subtract(Vector256.Load(o + j), Vector256.Load(x + j)), o + j);
-                        }
-                        for (; j < run; j++) o[j] -= x[j];
-                    }
+                    float x = pIn[b * run + j];
+                    acc = s > 0 ? (acc + x) : (acc - x);
                 }
-
-                int k = 0;
-                if (Avx512F.IsSupported && run >= 16)
-                {
-                    var vScale = Vector512.Create(scale);
-                    for (; k <= run - 16; k += 16)
-                        Vector512.Store(Avx512F.Multiply(Vector512.Load(o + k), vScale), o + k);
-                }
-                else if (Avx2.IsSupported && run >= 8)
-                {
-                    var vScale = Vector256.Create(scale);
-                    for (; k <= run - 8; k += 8)
-                        Vector256.Store(Avx.Multiply(Vector256.Load(o + k), vScale), o + k);
-                }
-                for (; k < run; k++) o[k] *= scale;
+                o[j] = acc * scale;
             }
         }
     }

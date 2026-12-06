@@ -86,3 +86,5 @@ Prepare activations in `CalibrationDataset` (`NumTokens`, `HiddenDim`, `Activati
 
 - **`GgufWriter` / `GgufReader`:** Streams aligned GGUF v3 binary files (`32`-byte default alignment) from `QuantTensorMetadata` and typed metadata dictionaries (`Uint8..Float64`, strings, arrays).
 - **`SafetensorsWriter` / `SafetensorsReader`:** Writes and reads SafeTensors JSON headers and contiguous tensor payloads.
+- **`TriAttentionCalibrator` / `TriAttentionAccumulator` (`Calibration`):** Calibrates pre-RoPE query centers `q_center[L, H_kv, rope_dim]` and frequency-wise Mean Resultant Lengths `r_freq[L, H_kv, rope_dim/2]` across GQA groups and partial-RoPE/NoPE heads, exporting `GLTRIA01` binary sidecars, `triattention.*` GGUF KV metadata, and JSON.
+- **`CsvSvdSidecarBuilder` / `CsvSvdSidecar` (`Formats`):** Builds Strix-compatible `STXCSV64` v1 branch-and-bound `lm_head` sidecars with randomized rank-`r` SVD `V_r`, `Q8_0` projected rows + `delta`, FP16 k-means centroids, ceiling-rounded FP16 residual norms (`FloatToHalfCeil`), and `VerifySoundness`.

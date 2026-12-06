@@ -63,7 +63,9 @@ NariQTrellisCodec.DecodeTileInt8(packedTile, bits: 3, decoded);
 ## What You Can Do
 
 - **Block & Scalar Quantization (`SimdQuantizer`, `Fp8DynamicScaler`):** Quantize and dequantize `Q4_K_M`, `Q8_0`, `FP8_E4M3` (canonical GGUF type ID `43u` with legacy `104u` read compatibility), and 1-bit binary blocks (`BlockBinary1Bit`).
-- **Hadamard Outlier Suppression (`HadamardTransform`):** Run normalized block Sylvester FWHT, Paley Type-I (`m in {12, 20, 68}`), Kronecker Paley-Sylvester transforms (`m * 2^p`), and randomized sign rotations.
+- **Hadamard Outlier Suppression (`HadamardTransform`):** Run register-fused AVX-512 / AVX2 normalized block Sylvester FWHT (`H * H = I`), Paley Type-I (`m in {12, 20, 68}`), tiled Kronecker Paley-Sylvester transforms (`m * 2^p`), and randomized sign rotations.
+- **TriAttention KV Calibration (`TriAttentionCalibrator`):** Compute offline pre-RoPE query centers and frequency-wise Mean Resultant Lengths (`R_f in [0, 1]`, arXiv:2604.04921) with GQA KV-head pooling and partial-RoPE/NoPE support, exporting compact `GLTRIA01` binary sidecars, `triattention.*` GGUF KV metadata, and NativeAOT JSON.
+- **CSV-SVD `lm_head` Sidecar Builder (`CsvSvdSidecarBuilder`):** Build Strix-compatible `STXCSV64` v1 branch-and-bound sidecars (randomized rank-`r` SVD `V_r`, GGML `Q8_0` projected rows + `delta`, FP16 orthogonal k-means centroids, ceiling-rounded FP16 residual norms `FloatToHalfCeil`, and exact soundness verification).
 - **NariQ Trellis Codecs (`NariQTrellisCodec`):** Decode `TRL1..TRL6` circular bitstreams via portable 32-bit SWAR (`0x83DCD12Du`), compute `TileMatVecAdd`, and measure `TileErrorMetrics` (RMSE, MAE, SNR).
 - **LittleBit-2 Sub-1-Bit Quantization (`LittleBit2Quantizer`):** Factor matrices via Dual-SVID, Joint-ITQ, ADMM refinement, activation column scale folding, and Samsung checkpoint interop (`LittleBit2SamsungCodec`).
 - **PTQ Calibration, Evaluation & Export:** Run `AwqCalibrator`, `GptqCalibrator`, `ImatrixCalibrator`, and `ActivationSalientSelector`, evaluate quality with `KlDivergenceEvaluator` (`Log1p`-stabilized) and `QuantQualityChecker`, and export checkpoints with `GgufWriter` / `SafetensorsWriter`.
@@ -84,12 +86,14 @@ Measured in `Release` on Windows 11 with an AMD Ryzen AI 9 HX 370 (AVX-512F, 24 
 
 | Kernel / Workload | Shape / Scope | Latency | Throughput / Metric |
 | :--- | :--- | ---: | :--- |
-| `HadamardTransform.ApplySylvesterInPlace` | 16,384 floats, `blockLen = 128` | 5.69 us | 11.52 GB/s |
-| `HadamardTransform.ApplySylvesterInPlace` | 16,384 floats, `blockLen = 512` | 4.42 us | 14.84 GB/s |
-| `HadamardTransform.ApplyKroneckerPaleyInPlace` | `5120` (`20 * 256`) | 7.34 us | 2.79 GB/s |
-| `NariQTrellisCodec.DecodeStateSwar` vs `Scalar` | 65,536-state codebook | 0.798 vs 1.058 ns/state | 1.33x SWAR speedup |
-| `NariQTrellisCodec.DecodeTileInt8` (`TRL3` / `TRL4`) | `5120 x 256` (`1.31M` weights) | 3.47 ms / 3.34 ms | 0.38 / 0.39 Gw/s |
-| `NariQTrellisCodec.TileMatVecAdd` (`TRL2` / `TRL4`) | `5120 x 256` (`1.31M` weights) | 3.61 ms / 3.57 ms | 0.36 / 0.37 Gw/s |
+| `HadamardTransform.ApplySylvesterInPlace` | 16,384 floats, `blockLen = 128` | 2.25 us | 29.13 GB/s (2.47x vs 5.55 us) |
+| `HadamardTransform.ApplySylvesterInPlace` | 16,384 floats, `blockLen = 512` | 3.22 us | 20.37 GB/s (2.13x vs 6.86 us) |
+| `HadamardTransform.ApplySylvesterInPlace` | 16,384 floats, `blockLen = 4096` | 3.25 us | 20.14 GB/s (2.43x vs 7.90 us) |
+| `HadamardTransform.ApplyKroneckerPaleyInPlace` | `5120` (`20 * 256`) | 5.41 us | 3.79 GB/s (3.84x vs 20.79 us) |
+| `HadamardTransform.ApplyKroneckerPaleyInPlace` | `17408` (`68 * 256`) | 45.40 us | 1.53 GB/s (4.76x vs 216.11 us) |
+| `NariQTrellisCodec.DecodeStateSwar` vs `Scalar` | 65,536-state codebook | 0.594 vs 0.911 ns/state | 1.53x SWAR speedup |
+| `TriAttentionCalibrator.Calibrate` | `L=16, H_kv=4, H_q=32, D=128, rope=64`, 512 tokens | 93.81 ms | 5,458 tok/s (`24.1 KB` sidecar) |
+| `CsvSvdSidecarBuilder.Build` | `4096 x 512, r=64, C=256` (`STXCSV64`) | 315.1 ms | `0` violations, `16/16` exact, `1.56%` mean eval |
 
 See [the full benchmark suite](docs/benchmarks.md) for all measured block lengths and bitrates.
 

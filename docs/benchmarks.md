@@ -25,23 +25,23 @@ dotnet run --project benchmarks/Glacier.Quant.Benchmarks/Glacier.Quant.Benchmark
 
 ## 1. Sylvester Block FWHT (`16,384` Floats, Normalized $H \cdot H = I$)
 
-| Block Length | Iterations | Measured Latency | Throughput |
-| ---: | ---: | ---: | ---: |
-| `128` | 5,000 | 5.69 us | 11.52 GB/s |
-| `512` | 5,000 | 4.42 us | 14.84 GB/s |
-| `4096` | 5,000 | 6.44 us | 10.18 GB/s |
+| Block Length | Baseline Latency | Optimized Latency | Optimized Throughput | Speedup |
+| ---: | ---: | ---: | ---: | ---: |
+| `128` | 5.55 us (11.81 GB/s) | 2.25 us | 29.13 GB/s | 2.47x |
+| `512` | 6.86 us (9.55 GB/s) | 3.22 us | 20.37 GB/s | 2.13x |
+| `4096` | 7.90 us (8.29 GB/s) | 3.25 us | 20.14 GB/s | 2.43x |
 
 ---
 
 ## 2. Paley Type-I & Kronecker Paley-Sylvester Transforms
 
-| Transform | Shape / Order | Measured Latency | Throughput |
-| :--- | :--- | ---: | ---: |
-| `ApplyPaleyInPlace` | `m = 12` (500k iters) | 67.9 ns/call | — |
-| `ApplyPaleyInPlace` | `m = 20` (500k iters) | 101.5 ns/call | — |
-| `ApplyPaleyInPlace` | `m = 68` (500k iters) | 385.2 ns/call | — |
-| `ApplyKroneckerPaleyInPlace` | `5120` (`20 * 256`, 5k iters) | 7.34 us | 2.79 GB/s |
-| `ApplyKroneckerPaleyInPlace` | `17408` (`68 * 256`, 5k iters) | 71.71 us | 0.97 GB/s |
+| Transform | Shape / Order | Baseline Latency | Optimized Latency | Throughput | Speedup |
+| :--- | :--- | ---: | ---: | ---: | ---: |
+| `ApplyPaleyInPlace` | `m = 12` (500k iters) | 70.3 ns/call | 48.2 ns/call | — | 1.46x |
+| `ApplyPaleyInPlace` | `m = 20` (500k iters) | 101.5 ns/call | 75.8 ns/call | — | 1.34x |
+| `ApplyPaleyInPlace` | `m = 68` (500k iters) | 645.6 ns/call | 277.4 ns/call | — | 2.33x |
+| `ApplyKroneckerPaleyInPlace` | `5120` (`20 * 256`, 5k iters) | 20.79 us (0.98 GB/s) | 5.41 us | 3.79 GB/s | 3.84x |
+| `ApplyKroneckerPaleyInPlace` | `17408` (`68 * 256`, 5k iters) | 216.11 us (0.32 GB/s) | 45.40 us | 1.53 GB/s | 4.76x |
 
 ---
 
@@ -49,8 +49,8 @@ dotnet run --project benchmarks/Glacier.Quant.Benchmarks/Glacier.Quant.Benchmark
 
 | Implementation | Scope | Latency | Speedup |
 | :--- | :--- | ---: | ---: |
-| `DecodeStateScalar` | 1,000 full 65,536-state sweeps | 1.058 ns/state | 1.00x |
-| `DecodeStateSwar` | 1,000 full 65,536-state sweeps | 0.798 ns/state | 1.33x |
+| `DecodeStateScalar` | 1,000 full 65,536-state sweeps | 0.911 ns/state | 1.00x |
+| `DecodeStateSwar` | 1,000 full 65,536-state sweeps | 0.594 ns/state | 1.53x |
 
 ---
 
@@ -58,6 +58,22 @@ dotnet run --project benchmarks/Glacier.Quant.Benchmarks/Glacier.Quant.Benchmark
 
 | Bitrate | `DecodeTileInt8` | Decode Rate | `TileMatVecAdd` | MatVec Rate |
 | :--- | ---: | ---: | ---: | ---: |
-| `TRL2` (2-bit) | 3.63 ms | 0.36 Gw/s | 3.61 ms | 0.36 Gw/s |
-| `TRL3` (3-bit) | 3.47 ms | 0.38 Gw/s | 3.66 ms | 0.36 Gw/s |
-| `TRL4` (4-bit) | 3.34 ms | 0.39 Gw/s | 3.57 ms | 0.37 Gw/s |
+| `TRL2` (2-bit) | 3.81 ms | 0.34 Gw/s | 4.00 ms | 0.33 Gw/s |
+| `TRL3` (3-bit) | 3.73 ms | 0.35 Gw/s | 3.95 ms | 0.33 Gw/s |
+| `TRL4` (4-bit) | 3.94 ms | 0.33 Gw/s | 3.89 ms | 0.34 Gw/s |
+
+---
+
+## 5. TriAttention Offline Calibrator (`arXiv:2604.04921`)
+
+| Workload | Shape | Latency | Throughput | Sidecar Size |
+| :--- | :--- | ---: | ---: | ---: |
+| `TriAttentionCalibrator.Calibrate` | `512` tokens, `L=16, H_kv=4, H_q=32, D=128, rope=64` | 93.81 ms | 5,458 tok/s | 24.1 KB (`GLTRIA01`) |
+
+---
+
+## 6. CSV-SVD `lm_head` Sidecar Builder (`STXCSV64`)
+
+| Workload | Shape | Build Latency | Bound Violations | Exact Greedy | Mean Rows Evaluated |
+| :--- | :--- | ---: | ---: | ---: | ---: |
+| `CsvSvdSidecarBuilder.Build` + `VerifySoundness` | `4096 x 512, rank=64, C=256` | 315.1 ms | 0 | 16 / 16 | 1.56% |
