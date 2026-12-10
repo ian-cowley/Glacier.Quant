@@ -1,11 +1,14 @@
+![Glacier.Quant Banner](assets/banner.jpg)
+
 # Glacier.Quant
 
 [![NuGet CI](https://github.com/ian-cowley/Glacier.Quant/actions/workflows/publish-nuget.yml/badge.svg)](https://github.com/ian-cowley/Glacier.Quant/actions/workflows/publish-nuget.yml)
-![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)
-![.NET 10](https://img.shields.io/badge/.NET-10.0-purple.svg)
+![License: MIT](https://img.shields.io/badge/License-MIT-0891b2.svg)
+![.NET 10+](https://img.shields.io/badge/.NET-10%2B-512bd4.svg)
 ![NativeAOT](https://img.shields.io/badge/NativeAOT-Compatible-brightgreen.svg)
+[![Website](https://img.shields.io/badge/Website-glaciersoftware.dev-06b6d4.svg)](https://glaciersoftware.dev/)
 
-`Glacier.Quant` is a cross-platform .NET 10 tensor quantization library for compressing, calibrating, evaluating, and exporting large language model weights in pure C#. It includes SIMD quantization kernels (`Q4_K_M`, `Q8_0`, `FP8`, 1-bit binary), sub-1-bit LittleBit-2 SVD/ADMM codecs, Sylvester and Paley Hadamard rotations, NariQ trellis decoding (`TRL1..TRL6`), PTQ calibrators (`AWQ`, `GPTQ`, `imatrix`), and streaming `GGUF` / `Safetensors` writers.
+`Glacier.Quant` is a cross-platform .NET 10+ tensor quantization library for compressing, calibrating, evaluating, and exporting large language model weights in pure C#. It includes SIMD quantization kernels (`Q4_K_M`, `Q8_0`, `FP8`, 1-bit binary), sub-1-bit LittleBit-2 SVD/ADMM codecs, Sylvester and Paley Hadamard rotations, NariQ trellis decoding (`TRL1..TRL6`), PTQ calibrators (`AWQ`, `GPTQ`, `imatrix`), and streaming `GGUF` / `Safetensors` writers.
 
 ---
 
