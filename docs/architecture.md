@@ -7,15 +7,22 @@
 ## Subsystem Pipeline
 
 ```mermaid
+%%{init: {'theme': 'dark', 'themeVariables': { 'darkMode': true }}}%%
 flowchart LR
     CalData["CalibrationDataset (Activations)"] --> Sal["ActivationSalientSelector / ImatrixCalibrator"]
     CalData --> PTQ["AwqCalibrator / GptqCalibrator"]
     Weights["FP32 Weights"] --> Had["HadamardTransform (Sylvester / Paley / Kronecker)"]
-    Had --> Kernels["SimdQuantizer / NariQTrellisCodec / LittleBit2Quantizer"]
+    Had --> Kernels["SimdQuantizer / AffineQuantizer / NariQTrellisCodec / LittleBit2Quantizer"]
     Sal --> Kernels
     PTQ --> Kernels
+    Kernels --> Gemm["QuantizedGemmInt8 (int32 Accumulate + Q0.31 Requant)"]
     Kernels --> Eval["KlDivergenceEvaluator & QuantQualityChecker"]
     Kernels --> IO["GgufWriter (v3) / SafetensorsWriter"]
+
+    style CalData fill:#1f6feb,stroke:#58a6ff,color:#ffffff
+    style Weights fill:#238636,stroke:#3fb950,color:#ffffff
+    style Kernels fill:#8957e5,stroke:#bc8cff,color:#ffffff
+    style Gemm fill:#1f6feb,stroke:#58a6ff,color:#ffffff
 ```
 
 ---
@@ -42,3 +49,9 @@ flowchart LR
 - `AwqCalibrator` and `GptqCalibrator` accumulate activation norms and Hessians ($2 X^T X + \lambda I$) in `double` precision to preserve conditioning across thousands of calibration tokens, with up to `6` adaptive damping retries if Cholesky pivots dip below `1e-15`.
 - `KlDivergenceEvaluator` computes log-probabilities with a `Log1p` formulation near the maximum logit so catastrophic cancellation never zeroes out divergence near `0`.
 - `GgufWriter` aligns tensor sections cleanly to `DefaultAlignment = 32` and writes canonical `FP8_E4M3` ID `43u` while `GgufReader` / type tables retain legacy `104u` compatibility.
+
+### 5. Edge INT8 / UINT8 Affine Quantization (`Glacier.Quant.Affine`)
+
+- `AffineQuantParams` computes exact `(scale, zeroPoint)` pairs so `0.0f` maps to an integer `ZeroPoint` without drift (`[-128, 127]` or `[-127, 127]` for INT8; `[0, 255]` with `ZeroPoint = 128` for symmetric UINT8).
+- `AffineQuantizer` calibrates per-tensor or per-channel ranges via `MinMax` or `Percentile` outlier clipping and executes AVX2 round-to-nearest-even (`Avx.RoundToNearestInteger`) pack/unpack kernels.
+- `QuantizedGemmInt8` accumulates dot products in `int32` via AVX2 `MultiplyAddAdjacent` and requantizes outputs using TFLite/gemmlowp Q0.31 fixed-point scaling (`QuantizeMultiplier`, `SaturatingRoundingDoublingHighMul`, `RoundingDivideByPOT`).

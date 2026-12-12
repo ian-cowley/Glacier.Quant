@@ -10,8 +10,8 @@
     
     <!-- Package Metadata -->
     <PackageId>Glacier.Quant</PackageId>
-    <Version>1.5.0</Version>
-    <PackageReleaseNotes>v1.5.0: Added TriAttentionCalibrator (GLTRIA01 + GGUF KV + JSON), CsvSvdSidecarBuilder (STXCSV64 v1 + exact FloatToHalfCeil), and AVX-512/AVX2 blockwise FWHT and tiled Paley acceleration in HadamardTransform.</PackageReleaseNotes>
+    <Version>1.6.0</Version>
+    <PackageReleaseNotes>v1.6.0: Added Glacier.Quant.Affine (AffineQuantParams, AffineQuantizer with per-tensor and per-channel symmetric/asymmetric INT8/UINT8 MinMax and Percentile calibration plus AVX2 SIMD Quantize/Dequantize, and QuantizedGemmInt8 with int32 accumulation and Q0.31 fixed-point multiplier requantization).</PackageReleaseNotes>
     <Authors>Ian Cowley</Authors>
     <Company>Glacier Software</Company>
     <Product>Glacier .NET 10 Ecosystem</Product>

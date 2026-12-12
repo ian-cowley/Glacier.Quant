@@ -2,6 +2,12 @@
 
 All notable changes to `Glacier.Quant` are documented here.
 
+## v1.6.0
+
+- Added `Glacier.Quant.Affine` (`AffineQuantParams`, `AffineQuantizer`, and `QuantizedGemmInt8`) supporting per-tensor and per-channel symmetric/asymmetric INT8 (`[-128, 127]` / `[-127, 127]`) and UINT8 (`[0, 255]`) quantization.
+- Added `MinMax` and `Percentile` calibration modes, AVX2 round-to-nearest-even SIMD `Quantize`/`Dequantize`, `int32`-accumulated `MatMulInt8`/`MatMulUInt8`, and Q0.31 fixed-point multiplier requantization (`QuantizeMultiplier`, `MultiplyByQuantizedMultiplier`, `MatMulRequantizeInt8`/`UInt8`).
+- Added `AffineQuantBenchmarks` in `Glacier.Quant.Benchmarks` and repository `LICENSE` (MIT).
+
 ## v1.5.0
 
 - Added `TriAttentionCalibrator` (arXiv:2604.04921) for offline pre-RoPE Q center (`q_center[L, H_kv, rope_dim]`) and Mean Resultant Length (`r_freq[L, H_kv, rope_dim/2]`) calibration with GQA `H_kv` pooling, SplitHalf/Interleaved pairing, partial-RoPE/NoPE support, `GLTRIA01` binary sidecar export, `triattention.*` GGUF KV metadata export, and NativeAOT JSON serialization.

@@ -1,10 +1,22 @@
 using System;
 using System.Diagnostics;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics.X86;
+using BenchmarkDotNet.Running;
+using Glacier.Quant.Benchmarks;
 using Glacier.Quant.Calibration;
 using Glacier.Quant.Formats;
 using Glacier.Quant.Kernels;
+
+if (args.Length > 0 && (args.Contains("--bdn", StringComparer.OrdinalIgnoreCase) ||
+                        args.Contains("--filter", StringComparer.OrdinalIgnoreCase) ||
+                        args.Contains("--job", StringComparer.OrdinalIgnoreCase)))
+{
+    string[] bdnArgs = args.Where(a => !a.Equals("--bdn", StringComparison.OrdinalIgnoreCase)).ToArray();
+    BenchmarkSwitcher.FromAssembly(typeof(AffineQuantBenchmarks).Assembly).Run(bdnArgs);
+    return;
+}
 
 Console.WriteLine("================================================================================");
 Console.WriteLine("          GLACIER.QUANT EMPIRICAL HADAMARD & NARIQ TRELLIS BENCHMARKS          ");

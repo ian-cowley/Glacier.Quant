@@ -88,3 +88,33 @@ Prepare activations in `CalibrationDataset` (`NumTokens`, `HiddenDim`, `Activati
 - **`SafetensorsWriter` / `SafetensorsReader`:** Writes and reads SafeTensors JSON headers and contiguous tensor payloads.
 - **`TriAttentionCalibrator` / `TriAttentionAccumulator` (`Calibration`):** Calibrates pre-RoPE query centers `q_center[L, H_kv, rope_dim]` and frequency-wise Mean Resultant Lengths `r_freq[L, H_kv, rope_dim/2]` across GQA groups and partial-RoPE/NoPE heads, exporting `GLTRIA01` binary sidecars, `triattention.*` GGUF KV metadata, and JSON.
 - **`CsvSvdSidecarBuilder` / `CsvSvdSidecar` (`Formats`):** Builds Strix-compatible `STXCSV64` v1 branch-and-bound `lm_head` sidecars with randomized rank-`r` SVD `V_r`, `Q8_0` projected rows + `delta`, FP16 k-means centroids, ceiling-rounded FP16 residual norms (`FloatToHalfCeil`), and `VerifySoundness`.
+
+---
+
+## 8. Edge INT8 / UINT8 Affine Quantization (`Glacier.Quant.Affine`)
+
+1. Calibrate per-tensor or per-channel affine parameters with `AffineQuantizer`:
+   ```csharp
+   using Glacier.Quant.Affine;
+
+   var qA = AffineQuantizer.CalibratePerTensor(
+       activations,
+       AffineQuantDataType.Int8,
+       AffineQuantScheme.Asymmetric,
+       AffineCalibrationMethod.Percentile,
+       percentile: 99.9f);
+
+   var qB = AffineQuantizer.CalibratePerChannel(
+       weights,
+       shape: [outFeatures, inFeatures],
+       channelAxis: 0,
+       AffineQuantDataType.Int8,
+       AffineQuantScheme.Symmetric);
+   ```
+2. Quantize activations and weights into `sbyte` or `byte` spans (`QuantizePerTensor`, `QuantizePerChannel`).
+3. Run `int32`-accumulated matrix multiplication and fixed-point requantization:
+   ```csharp
+   QuantizedGemmInt8.MatMulRequantizeInt8(
+       aQuant, qA, bQuant, qB, cQuant, qC,
+       m, n, k, transposeB: true, bias: intBias);
+   ```

@@ -77,3 +77,17 @@ dotnet run --project benchmarks/Glacier.Quant.Benchmarks/Glacier.Quant.Benchmark
 | Workload | Shape | Build Latency | Bound Violations | Exact Greedy | Mean Rows Evaluated |
 | :--- | :--- | ---: | ---: | ---: | ---: |
 | `CsvSvdSidecarBuilder.Build` + `VerifySoundness` | `4096 x 512, rank=64, C=256` | 315.1 ms | 0 | 16 / 16 | 1.56% |
+
+---
+
+## 7. Edge INT8 Affine Quantization & `int32` GEMM (`BenchmarkDotNet v0.15.8 ShortRun`)
+
+Reproduce with `dotnet run --project benchmarks/Glacier.Quant.Benchmarks/Glacier.Quant.Benchmarks.csproj -c Release -- --job short --filter *AffineQuantBenchmarks*`:
+
+| Method | Shape / Scope | Mean | StdDev | Allocated |
+| :--- | :--- | ---: | ---: | ---: |
+| `AffineQuantizer.QuantizePerTensor` (INT8 AVX2) | `65,536` floats | `8.738 us` | `0.519 us` | `0 B` |
+| `AffineQuantizer.DequantizePerTensor` (INT8 AVX2) | `65,536` floats | `5.019 us` | `0.275 us` | `0 B` |
+| `AffineQuantizer.QuantizePerChannel` (INT8) | `64 x 1024` | `12.831 us` | `2.515 us` | `0 B` |
+| `QuantizedGemmInt8.MatMulInt8` (AVX2) | `32x128 * 128x128` | `18.844 us` | `1.620 us` | `0 B` |
+| `QuantizedGemmInt8.MatMulRequantizeInt8` | `32x128 * 128x128` | `429.280 us` | `35.878 us` | `1,072 B` |
