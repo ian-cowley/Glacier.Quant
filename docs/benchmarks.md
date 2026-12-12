@@ -84,10 +84,10 @@ dotnet run --project benchmarks/Glacier.Quant.Benchmarks/Glacier.Quant.Benchmark
 
 Reproduce with `dotnet run --project benchmarks/Glacier.Quant.Benchmarks/Glacier.Quant.Benchmarks.csproj -c Release -- --job short --filter *AffineQuantBenchmarks*`:
 
-| Method | Shape / Scope | Mean | StdDev | Allocated |
-| :--- | :--- | ---: | ---: | ---: |
-| `AffineQuantizer.QuantizePerTensor` (INT8 AVX2) | `65,536` floats | `8.738 us` | `0.519 us` | `0 B` |
-| `AffineQuantizer.DequantizePerTensor` (INT8 AVX2) | `65,536` floats | `5.019 us` | `0.275 us` | `0 B` |
-| `AffineQuantizer.QuantizePerChannel` (INT8) | `64 x 1024` | `12.831 us` | `2.515 us` | `0 B` |
-| `QuantizedGemmInt8.MatMulInt8` (AVX2) | `32x128 * 128x128` | `18.844 us` | `1.620 us` | `0 B` |
-| `QuantizedGemmInt8.MatMulRequantizeInt8` | `32x128 * 128x128` | `429.280 us` | `35.878 us` | `1,072 B` |
+| Method | Shape / Scope | Before (`v1.6.0`) | After (`v1.6.1`, `AvxVnni` + AVX2 Requant) | StdDev | Allocated | Speedup |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: |
+| `AffineQuantizer.QuantizePerTensor` (INT8 AVX2) | `65,536` floats | `8.738 us` | `7.780 us` | `0.236 us` | `0 B` | `1.12x` |
+| `AffineQuantizer.DequantizePerTensor` (INT8 AVX2) | `65,536` floats | `5.019 us` | `3.933 us` | `0.373 us` | `0 B` | `1.28x` |
+| `AffineQuantizer.QuantizePerChannel` (INT8) | `64 x 1024` | `12.831 us` | `7.223 us` | `0.061 us` | `0 B` | `1.78x` |
+| `QuantizedGemmInt8.MatMulInt8` | `32x128 * 128x128` | `18.844 us` (`0 B`) | `7.710 us` | `0.105 us` | `0 B` | `2.44x` |
+| `QuantizedGemmInt8.MatMulRequantizeInt8` | `32x128 * 128x128` | `429.280 us` (`1,072 B`) | `12.811 us` | `0.021 us` | `0 B` | `33.51x` |

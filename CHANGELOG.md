@@ -2,6 +2,12 @@
 
 All notable changes to `Glacier.Quant` are documented here.
 
+## v1.6.1
+
+- Accelerated `QuantizedGemmInt8` with `AvxVnniInt8.V512`, `AvxVnni` (`vpdpbusd` with `0x80` bias identity), `Avx2`, and ARM64 `Dp.DotProduct` (`sdot`/`udot`) + `AdvSimd.Arm64` paths.
+- Hoisted per-channel multiplier/shift precomputation out of inner loops (`stackalloc`/`ArrayPool`) and vectorized `MatMulRequantizeInt8` / `MatMulRequantizeUInt8` via AVX2 64-bit Q0.31 scaling and variable shift rounding (`33.51x` speedup: `429.280 us` at `1,072 B` down to `12.811 us` at `0 B`).
+- Added randomized bit-exactness unit tests across odd `M/N/K` tails, `transposeB`, per-tensor/per-channel, and INT8/UINT8.
+
 ## v1.6.0
 
 - Added `Glacier.Quant.Affine` (`AffineQuantParams`, `AffineQuantizer`, and `QuantizedGemmInt8`) supporting per-tensor and per-channel symmetric/asymmetric INT8 (`[-128, 127]` / `[-127, 127]`) and UINT8 (`[0, 255]`) quantization.

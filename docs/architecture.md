@@ -54,4 +54,4 @@ flowchart LR
 
 - `AffineQuantParams` computes exact `(scale, zeroPoint)` pairs so `0.0f` maps to an integer `ZeroPoint` without drift (`[-128, 127]` or `[-127, 127]` for INT8; `[0, 255]` with `ZeroPoint = 128` for symmetric UINT8).
 - `AffineQuantizer` calibrates per-tensor or per-channel ranges via `MinMax` or `Percentile` outlier clipping and executes AVX2 round-to-nearest-even (`Avx.RoundToNearestInteger`) pack/unpack kernels.
-- `QuantizedGemmInt8` accumulates dot products in `int32` via AVX2 `MultiplyAddAdjacent` and requantizes outputs using TFLite/gemmlowp Q0.31 fixed-point scaling (`QuantizeMultiplier`, `SaturatingRoundingDoublingHighMul`, `RoundingDivideByPOT`).
+- `QuantizedGemmInt8` decomposes zero-point offsets algebraically, dispatches across `AvxVnniInt8.V512`, `AvxVnni` (`vpdpbusd` with `0x80` bias), `Avx2`, and ARM64 `Dp.DotProduct` (`sdot`/`udot`) + `AdvSimd.Arm64`, and runs AVX2 vectorized Q0.31 fixed-point requantization (`QuantizeMultiplier`, `SaturatingRoundingDoublingHighMul`, `RoundingDivideByPOT`).

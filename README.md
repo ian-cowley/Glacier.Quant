@@ -98,11 +98,11 @@ Measured in `Release` on Windows 11 with an AMD Ryzen AI 9 HX 370 (AVX-512F, 24 
 | `NariQTrellisCodec.DecodeStateSwar` vs `Scalar` | 65,536-state codebook | 0.594 vs 0.911 ns/state | 1.53x SWAR speedup |
 | `TriAttentionCalibrator.Calibrate` | `L=16, H_kv=4, H_q=32, D=128, rope=64`, 512 tokens | 93.81 ms | 5,458 tok/s (`24.1 KB` sidecar) |
 | `CsvSvdSidecarBuilder.Build` | `4096 x 512, r=64, C=256` (`STXCSV64`) | 315.1 ms | `0` violations, `16/16` exact, `1.56%` mean eval |
-| `AffineQuantizer.QuantizePerTensor` (INT8 AVX2) | `65,536` floats (`ShortRun`) | 8.738 us | `0 B` alloc |
-| `AffineQuantizer.DequantizePerTensor` (INT8 AVX2) | `65,536` floats (`ShortRun`) | 5.019 us | `0 B` alloc |
-| `AffineQuantizer.QuantizePerChannel` (INT8) | `64 x 1024` (`ShortRun`) | 12.831 us | `0 B` alloc |
-| `QuantizedGemmInt8.MatMulInt8` (AVX2) | `32x128 * 128x128` (`ShortRun`) | 18.844 us | `0 B` alloc |
-| `QuantizedGemmInt8.MatMulRequantizeInt8` | `32x128 * 128x128` (`ShortRun`) | 429.280 us | `1,072 B` alloc |
+| `AffineQuantizer.QuantizePerTensor` (INT8 AVX2) | `65,536` floats (`ShortRun`) | 7.780 us | `0 B` alloc |
+| `AffineQuantizer.DequantizePerTensor` (INT8 AVX2) | `65,536` floats (`ShortRun`) | 3.933 us | `0 B` alloc |
+| `AffineQuantizer.QuantizePerChannel` (INT8) | `64 x 1024` (`ShortRun`) | 7.223 us | `0 B` alloc |
+| `QuantizedGemmInt8.MatMulInt8` (VNNI / AVX2) | `32x128 * 128x128` (`ShortRun`) | 7.710 us (was `18.844 us`) | `0 B` alloc (`2.44x`) |
+| `QuantizedGemmInt8.MatMulRequantizeInt8` (Vectorized) | `32x128 * 128x128` (`ShortRun`) | 12.811 us (was `429.280 us`) | `0 B` alloc (`33.51x`, `1.66x` of `MatMulInt8`) |
 
 See [the full benchmark suite](docs/benchmarks.md) for all measured block lengths and bitrates.
 
@@ -113,7 +113,7 @@ See [the full benchmark suite](docs/benchmarks.md) for all measured block length
 - [User Manual](docs/manual.md) — API reference for kernels, Hadamard rotations, NariQ trellis, LittleBit-2, calibrators, evaluators, and GGUF/Safetensors I/O
 - [Architecture](docs/architecture.md) — Block formats, SWAR/SIMD kernel designs, ADMM/Cholesky calibration, and streaming writers
 - [Benchmarks](docs/benchmarks.md) — Workstation specs, reproduction command, and complete kernel benchmark tables
-- [Changelog](CHANGELOG.md) — Version history (`v1.3.0` to `v1.6.0`)
+- [Changelog](CHANGELOG.md) — Version history (`v1.3.0` to `v1.6.1`)
 
 ---
 

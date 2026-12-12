@@ -10,8 +10,8 @@
     
     <!-- Package Metadata -->
     <PackageId>Glacier.Quant</PackageId>
-    <Version>1.6.0</Version>
-    <PackageReleaseNotes>v1.6.0: Added Glacier.Quant.Affine (AffineQuantParams, AffineQuantizer with per-tensor and per-channel symmetric/asymmetric INT8/UINT8 MinMax and Percentile calibration plus AVX2 SIMD Quantize/Dequantize, and QuantizedGemmInt8 with int32 accumulation and Q0.31 fixed-point multiplier requantization).</PackageReleaseNotes>
+    <Version>1.6.1</Version>
+    <PackageReleaseNotes>v1.6.1: Accelerated QuantizedGemmInt8 with AVX-512 VNNI-INT8 (AvxVnniInt8.V512), AVX-VNNI (AvxVnni), ARM64 DotProduct (Dp / AdvSimd.Arm64), hoisted per-channel multipliers, and AVX2 vectorized requantization (MatMulRequantizeInt8 33.51x faster: 429.280 us to 12.811 us at 0 B allocated).</PackageReleaseNotes>
     <Authors>Ian Cowley</Authors>
     <Company>Glacier Software</Company>
     <Product>Glacier .NET 10 Ecosystem</Product>

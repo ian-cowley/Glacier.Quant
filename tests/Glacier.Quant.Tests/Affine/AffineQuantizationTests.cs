@@ -237,4 +237,115 @@ public class AffineQuantizationTests
         for (int i = 0; i < cRef.Length; i++)
             Assert.True(MathF.Abs(cRef[i] - cDq[i]) < 0.2f);
     }
+
+    [Theory]
+    [InlineData(1, 1, 1)]
+    [InlineData(3, 5, 7)]
+    [InlineData(7, 9, 15)]
+    [InlineData(5, 11, 17)]
+    [InlineData(6, 13, 31)]
+    [InlineData(9, 17, 33)]
+    [InlineData(11, 19, 63)]
+    [InlineData(13, 23, 65)]
+    [InlineData(17, 29, 97)]
+    public void QuantizedGemm_RandomizedBitExactnessVsScalar_Int8AndUInt8_OddTails(int m, int n, int k)
+    {
+        var rng = new Random(1337 + m * 31 + n * 17 + k);
+
+        foreach (bool transposeB in new[] { false, true })
+        {
+            foreach (bool perChannel in new[] { false, true })
+            {
+                // INT8 bit-exactness
+                sbyte[] aS = new sbyte[m * k];
+                sbyte[] bS = new sbyte[n * k];
+                for (int i = 0; i < aS.Length; i++) aS[i] = (sbyte)rng.Next(-128, 128);
+                for (int i = 0; i < bS.Length; i++) bS[i] = (sbyte)rng.Next(-128, 128);
+
+                int[] bias = new int[n];
+                for (int j = 0; j < n; j++) bias[j] = rng.Next(-5000, 5000);
+
+                int zpA = rng.Next(-40, 41);
+                int zpB = rng.Next(-40, 41);
+
+                int[] accSimd = new int[m * n];
+                int[] accScalar = new int[m * n];
+                QuantizedGemmInt8.MatMulInt8(aS, zpA, bS, zpB, accSimd, m, n, k, transposeB, bias);
+                QuantizedGemmInt8.MatMulInt8Scalar(aS, zpA, bS, zpB, accScalar, m, n, k, transposeB, bias);
+                Assert.Equal(accScalar, accSimd);
+
+                var qA = new AffineQuantParams(AffineQuantDataType.Int8, AffineQuantScheme.Asymmetric, 0.03f, zpA);
+                AffineQuantParams qB;
+                if (perChannel)
+                {
+                    float[] scales = new float[n];
+                    int[] zps = new int[n];
+                    for (int j = 0; j < n; j++)
+                    {
+                        scales[j] = 0.005f + (float)rng.NextDouble() * 0.08f;
+                        zps[j] = rng.Next(-30, 31);
+                    }
+                    qB = new AffineQuantParams(AffineQuantDataType.Int8, AffineQuantScheme.Asymmetric, 0, scales, zps);
+                }
+                else
+                {
+                    qB = new AffineQuantParams(AffineQuantDataType.Int8, AffineQuantScheme.Asymmetric, 0.025f, zpB);
+                }
+
+                // Test both right-shift (scaleC larger) and left-shift (scaleC tiny) multipliers
+                foreach (float scaleC in new[] { 0.25f, 0.0001f })
+                {
+                    var qC = new AffineQuantParams(AffineQuantDataType.Int8, AffineQuantScheme.Asymmetric, scaleC, rng.Next(-20, 21));
+                    sbyte[] cSimd = new sbyte[m * n];
+                    sbyte[] cScalar = new sbyte[m * n];
+                    QuantizedGemmInt8.MatMulRequantizeInt8(aS, qA, bS, qB, cSimd, qC, m, n, k, transposeB, bias);
+                    QuantizedGemmInt8.MatMulRequantizeInt8Scalar(aS, qA, bS, qB, cScalar, qC, m, n, k, transposeB, bias);
+                    Assert.Equal(cScalar, cSimd);
+                }
+
+                // UINT8 bit-exactness
+                byte[] aU = new byte[m * k];
+                byte[] bU = new byte[n * k];
+                for (int i = 0; i < aU.Length; i++) aU[i] = (byte)rng.Next(0, 256);
+                for (int i = 0; i < bU.Length; i++) bU[i] = (byte)rng.Next(0, 256);
+
+                int zpAu = rng.Next(0, 256);
+                int zpBu = rng.Next(0, 256);
+
+                int[] accUSimd = new int[m * n];
+                int[] accUScalar = new int[m * n];
+                QuantizedGemmInt8.MatMulUInt8(aU, zpAu, bU, zpBu, accUSimd, m, n, k, transposeB, bias);
+                QuantizedGemmInt8.MatMulUInt8Scalar(aU, zpAu, bU, zpBu, accUScalar, m, n, k, transposeB, bias);
+                Assert.Equal(accUScalar, accUSimd);
+
+                var qAu = new AffineQuantParams(AffineQuantDataType.UInt8, AffineQuantScheme.Asymmetric, 0.03f, zpAu);
+                AffineQuantParams qBu;
+                if (perChannel)
+                {
+                    float[] scales = new float[n];
+                    int[] zps = new int[n];
+                    for (int j = 0; j < n; j++)
+                    {
+                        scales[j] = 0.005f + (float)rng.NextDouble() * 0.08f;
+                        zps[j] = rng.Next(0, 256);
+                    }
+                    qBu = new AffineQuantParams(AffineQuantDataType.UInt8, AffineQuantScheme.Asymmetric, 0, scales, zps);
+                }
+                else
+                {
+                    qBu = new AffineQuantParams(AffineQuantDataType.UInt8, AffineQuantScheme.Asymmetric, 0.025f, zpBu);
+                }
+
+                foreach (float scaleC in new[] { 0.25f, 0.0001f })
+                {
+                    var qCu = new AffineQuantParams(AffineQuantDataType.UInt8, AffineQuantScheme.Asymmetric, scaleC, rng.Next(0, 256));
+                    byte[] cUSimd = new byte[m * n];
+                    byte[] cUScalar = new byte[m * n];
+                    QuantizedGemmInt8.MatMulRequantizeUInt8(aU, qAu, bU, qBu, cUSimd, qCu, m, n, k, transposeB, bias);
+                    QuantizedGemmInt8.MatMulRequantizeUInt8Scalar(aU, qAu, bU, qBu, cUScalar, qCu, m, n, k, transposeB, bias);
+                    Assert.Equal(cUScalar, cUSimd);
+                }
+            }
+        }
+    }
 }
