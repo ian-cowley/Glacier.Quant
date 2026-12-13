@@ -7,7 +7,16 @@
 ## Subsystem Pipeline
 
 ```mermaid
-%%{init: {'theme': 'dark', 'themeVariables': { 'darkMode': true }}}%%
+%%{init: {'theme': 'base', 'themeVariables': {
+  'background': '#0f1014',
+  'primaryColor': '#181a20',
+  'primaryTextColor': '#e5e7eb',
+  'primaryBorderColor': '#06b6d4',
+  'lineColor': '#8b93a3',
+  'secondaryColor': '#131419',
+  'tertiaryColor': '#1e2028',
+  'fontFamily': 'Inter, Segoe UI, sans-serif'
+}}}%%
 flowchart LR
     CalData["CalibrationDataset (Activations)"] --> Sal["ActivationSalientSelector / ImatrixCalibrator"]
     CalData --> PTQ["AwqCalibrator / GptqCalibrator"]
@@ -19,10 +28,10 @@ flowchart LR
     Kernels --> Eval["KlDivergenceEvaluator & QuantQualityChecker"]
     Kernels --> IO["GgufWriter (v3) / SafetensorsWriter"]
 
-    style CalData fill:#1f6feb,stroke:#58a6ff,color:#ffffff
-    style Weights fill:#238636,stroke:#3fb950,color:#ffffff
-    style Kernels fill:#8957e5,stroke:#bc8cff,color:#ffffff
-    style Gemm fill:#1f6feb,stroke:#58a6ff,color:#ffffff
+    style CalData fill:#181a20,stroke:#06b6d4,color:#e5e7eb
+    style Weights fill:#131419,stroke:#0891b2,color:#e5e7eb
+    style Kernels fill:#1e2028,stroke:#8b5cf6,color:#e5e7eb
+    style Gemm fill:#181a20,stroke:#06b6d4,color:#e5e7eb
 ```
 
 ---
