@@ -65,7 +65,7 @@ See [docs/benchmarks.md](docs/benchmarks.md) for all measured block lengths, bit
 | :--- | :--- |
 | **[Glacier.Ecosystem](https://github.com/ian-cowley/Glacier.Ecosystem)** | Catalog, Rosetta Stone, architecture blueprint, and multi-package tutorials across all Glacier repos |
 | **[Glacier.Inference](https://github.com/ian-cowley/Glacier.Inference)** | Consumes `GLTRIA01` TriAttention sidecars, `STXCSV64` LM heads, and quantized block formats |
-| **[Glacier.LittleBit](https://github.com/ian-cowley/Glacier.LittleBit)** | Builds sub-1-bit `.gltb` models, D3D12 inference, and 2-bit `TMac2BitCodec` on `Glacier.Quant` primitives |
+| **[Glacier.Tensor](https://github.com/ian-cowley/Glacier.Tensor)** | N-dimensional strided tensors, autograd, and layers feeding quantized weights |
 | **[Glacier.Strix](https://github.com/ian-cowley/Glacier.Strix)** | Pairs `STXCSV64` sidecars and `H_2048` Walsh-Hadamard weights on AMD Strix Point APUs |
 | **[Glacier.Tune](https://github.com/ian-cowley/Glacier.Tune)** | Fine-tunes and merges quantized `Q4_K`/`Q6_K`/`Q8_0` GGUF models |
 
