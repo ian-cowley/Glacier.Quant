@@ -41,7 +41,7 @@ Supported block types in `Glacier.Quant.Kernels.BlockTypes`:
 
 ## 4. LittleBit-2 Sub-1-Bit Quantization (`LittleBit2Quantizer`)
 
-Factorizes a weight matrix into signed binary matrices and tri-scales (`RowScales`, `ColScales`, `StepScales`) with optional residual path compensation:
+Factorizes a weight matrix into signed binary matrices and tri-scales (`RowScales`, `ColScales`, `LatentScales`) with optional residual path compensation:
 
 ```csharp
 var options = new LittleBit2Options
@@ -49,7 +49,7 @@ var options = new LittleBit2Options
     BitsPerWeight = 1.5,
     UseResidualCompensation = true,
     AdmmIterations = 4,
-    RotationMode = LittleBit2RotationMode.Hadamard
+    RotationMode = LittleBit2RotationMode.JointItq
 };
 
 LittleBit2Tensor quantized = LittleBit2Quantizer.Quantize(weights, rows, cols, options);
@@ -78,7 +78,7 @@ Prepare activations in `CalibrationDataset` (`NumTokens`, `HiddenDim`, `Activati
 ## 6. Quality Evaluation (`Glacier.Quant.Evaluation`)
 
 - `KlDivergenceEvaluator` (`KlDivergenceOptions`, `KlDivergenceResult`): Computes log-softmax via `Log1p` stabilization so KL divergence remains accurate at large logit margins (`>= 40`).
-- `QuantQualityChecker`: Measures RMSE, SQNR, and max absolute error between reference and quantized tensors.
+- `QuantQualityChecker`: Measures KL divergence and top-1 agreement (`KlDivergenceResult`) between reference and quantized outputs (use `NariQTrellisCodec.InspectTile` for RMSE, MAE, SQNR, and max absolute error).
 
 ---
 

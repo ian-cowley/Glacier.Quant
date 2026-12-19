@@ -77,27 +77,30 @@ public static class SimdQuantizer
                     var v0 = Vector512.Load(blockSrc);
                     var v1 = Vector512.Load(blockSrc + 16);
 
-                    v0 = Vector512.ConditionalSelect(Vector512.Equals(v0, v0), v0, Vector512<float>.Zero);
-                    v1 = Vector512.ConditionalSelect(Vector512.Equals(v1, v1), v1, Vector512<float>.Zero);
+                    var vPosInf = Vector512.Create(float.PositiveInfinity);
+                    v0 = Vector512.ConditionalSelect(Vector512.BitwiseAnd(Vector512.Equals(v0, v0), Vector512.LessThan(Vector512.Abs(v0), vPosInf)), v0, Vector512<float>.Zero);
+                    v1 = Vector512.ConditionalSelect(Vector512.BitwiseAnd(Vector512.Equals(v1, v1), Vector512.LessThan(Vector512.Abs(v1), vPosInf)), v1, Vector512<float>.Zero);
                     float amax = HorizontalMax512(Vector512.Max(Vector512.Abs(v0), Vector512.Abs(v1)));
 
-                    if (amax <= 1e-12f)
+                    if (amax <= 1e-12f || !float.IsFinite(amax))
                     {
                         blockDst->Scale = (Half)0.0f;
                         Vector256<sbyte>.Zero.Store(blockDst->Quants);
                         continue;
                     }
 
-                    float scale = amax / 127.0f;
-                    float invScale = 127.0f / amax;
+                    float scale = Math.Min(amax / 127.0f, (float)Half.MaxValue);
+                    float invScale = 1.0f / scale;
                     blockDst->Scale = (Half)scale;
                     var vInvScale = Vector512.Create(invScale);
 
-                    var q0 = Avx512F.ConvertToVector512Int32(Vector512.Multiply(v0, vInvScale));
+                    var vMinF = Vector512.Create(-128.0f);
+                    var vMaxF = Vector512.Create(127.0f);
+                    var q0 = Avx512F.ConvertToVector512Int32(Vector512.Min(Vector512.Max(Vector512.Multiply(v0, vInvScale), vMinF), vMaxF));
                     q0 = Vector512.Min(Vector512.Max(q0, vMinInt), vMaxInt);
                     Avx512F.ConvertToVector128SByte(q0).Store(blockDst->Quants);
 
-                    var q1 = Avx512F.ConvertToVector512Int32(Vector512.Multiply(v1, vInvScale));
+                    var q1 = Avx512F.ConvertToVector512Int32(Vector512.Min(Vector512.Max(Vector512.Multiply(v1, vInvScale), vMinF), vMaxF));
                     q1 = Vector512.Min(Vector512.Max(q1, vMinInt), vMaxInt);
                     Avx512F.ConvertToVector128SByte(q1).Store(blockDst->Quants + 16);
                 }
@@ -117,10 +120,11 @@ public static class SimdQuantizer
                     var v2 = Vector256.Load(blockSrc + 16);
                     var v3 = Vector256.Load(blockSrc + 24);
 
-                    v0 = Vector256.ConditionalSelect(Vector256.Equals(v0, v0), v0, Vector256<float>.Zero);
-                    v1 = Vector256.ConditionalSelect(Vector256.Equals(v1, v1), v1, Vector256<float>.Zero);
-                    v2 = Vector256.ConditionalSelect(Vector256.Equals(v2, v2), v2, Vector256<float>.Zero);
-                    v3 = Vector256.ConditionalSelect(Vector256.Equals(v3, v3), v3, Vector256<float>.Zero);
+                    var vPosInf = Vector256.Create(float.PositiveInfinity);
+                    v0 = Vector256.ConditionalSelect(Vector256.BitwiseAnd(Vector256.Equals(v0, v0), Vector256.LessThan(Vector256.Abs(v0), vPosInf)), v0, Vector256<float>.Zero);
+                    v1 = Vector256.ConditionalSelect(Vector256.BitwiseAnd(Vector256.Equals(v1, v1), Vector256.LessThan(Vector256.Abs(v1), vPosInf)), v1, Vector256<float>.Zero);
+                    v2 = Vector256.ConditionalSelect(Vector256.BitwiseAnd(Vector256.Equals(v2, v2), Vector256.LessThan(Vector256.Abs(v2), vPosInf)), v2, Vector256<float>.Zero);
+                    v3 = Vector256.ConditionalSelect(Vector256.BitwiseAnd(Vector256.Equals(v3, v3), Vector256.LessThan(Vector256.Abs(v3), vPosInf)), v3, Vector256<float>.Zero);
 
                     var abs0 = Vector256.Abs(v0);
                     var abs1 = Vector256.Abs(v1);
@@ -128,26 +132,28 @@ public static class SimdQuantizer
                     var abs3 = Vector256.Abs(v3);
                     float amax = HorizontalMax256(Vector256.Max(Vector256.Max(abs0, abs1), Vector256.Max(abs2, abs3)));
 
-                    if (amax <= 1e-12f)
+                    if (amax <= 1e-12f || !float.IsFinite(amax))
                     {
                         blockDst->Scale = (Half)0.0f;
                         Vector256<sbyte>.Zero.Store(blockDst->Quants);
                         continue;
                     }
 
-                    float scale = amax / 127.0f;
-                    float invScale = 127.0f / amax;
+                    float scale = Math.Min(amax / 127.0f, (float)Half.MaxValue);
+                    float invScale = 1.0f / scale;
                     blockDst->Scale = (Half)scale;
                     var vInvScale = Vector256.Create(invScale);
 
-                    var q0 = Vector256.Min(Vector256.Max(Avx.ConvertToVector256Int32(Vector256.Multiply(v0, vInvScale)), vMinInt), vMaxInt);
-                    var q1 = Vector256.Min(Vector256.Max(Avx.ConvertToVector256Int32(Vector256.Multiply(v1, vInvScale)), vMinInt), vMaxInt);
+                    var vMinF = Vector256.Create(-128.0f);
+                    var vMaxF = Vector256.Create(127.0f);
+                    var q0 = Vector256.Min(Vector256.Max(Avx.ConvertToVector256Int32(Vector256.Min(Vector256.Max(Vector256.Multiply(v0, vInvScale), vMinF), vMaxF)), vMinInt), vMaxInt);
+                    var q1 = Vector256.Min(Vector256.Max(Avx.ConvertToVector256Int32(Vector256.Min(Vector256.Max(Vector256.Multiply(v1, vInvScale), vMinF), vMaxF)), vMinInt), vMaxInt);
                     var p01 = Sse2.PackSignedSaturate(q0.GetLower(), q0.GetUpper());
                     var p23 = Sse2.PackSignedSaturate(q1.GetLower(), q1.GetUpper());
                     Sse2.PackSignedSaturate(p01, p23).Store(blockDst->Quants);
 
-                    var q2 = Vector256.Min(Vector256.Max(Avx.ConvertToVector256Int32(Vector256.Multiply(v2, vInvScale)), vMinInt), vMaxInt);
-                    var q3 = Vector256.Min(Vector256.Max(Avx.ConvertToVector256Int32(Vector256.Multiply(v3, vInvScale)), vMinInt), vMaxInt);
+                    var q2 = Vector256.Min(Vector256.Max(Avx.ConvertToVector256Int32(Vector256.Min(Vector256.Max(Vector256.Multiply(v2, vInvScale), vMinF), vMaxF)), vMinInt), vMaxInt);
+                    var q3 = Vector256.Min(Vector256.Max(Avx.ConvertToVector256Int32(Vector256.Min(Vector256.Max(Vector256.Multiply(v3, vInvScale), vMinF), vMaxF)), vMinInt), vMaxInt);
                     var p45 = Sse2.PackSignedSaturate(q2.GetLower(), q2.GetUpper());
                     var p67 = Sse2.PackSignedSaturate(q3.GetLower(), q3.GetUpper());
                     Sse2.PackSignedSaturate(p45, p67).Store(blockDst->Quants + 16);
@@ -189,11 +195,13 @@ public static class SimdQuantizer
             float amax = 0.0f;
             for (int i = 0; i < BlockQ8_0.BlockSize; i++)
             {
-                float abs = MathF.Abs(blockSrc[i]);
+                float raw = blockSrc[i];
+                if (!float.IsFinite(raw)) continue;
+                float abs = MathF.Abs(raw);
                 if (abs > amax) amax = abs;
             }
 
-            if (amax <= 1e-12f)
+            if (amax <= 1e-12f || !float.IsFinite(amax))
             {
                 blockDst->Scale = (Half)0.0f;
                 for (int i = 0; i < BlockQ8_0.BlockSize; i++)
@@ -201,19 +209,19 @@ public static class SimdQuantizer
                 continue;
             }
 
-            float scale = amax / 127.0f;
-            float invScale = 127.0f / amax;
+            float scale = Math.Min(amax / 127.0f, (float)Half.MaxValue);
+            float invScale = 1.0f / scale;
             blockDst->Scale = (Half)scale;
 
             for (int i = 0; i < BlockQ8_0.BlockSize; i++)
             {
                 float raw = blockSrc[i];
-                if (float.IsNaN(raw))
+                if (!float.IsFinite(raw))
                 {
                     blockDst->Quants[i] = 0;
                     continue;
                 }
-                float v = raw * invScale;
+                float v = Math.Clamp(raw * invScale, -128.0f, 127.0f);
                 int q = (int)MathF.Round(v);
                 if (q > 127) q = 127;
                 else if (q < -128) q = -128;
@@ -389,8 +397,8 @@ public static class SimdQuantizer
                 var v0 = Vector512.Load(bSrc);
                 var v1 = Vector512.Load(bSrc + 16);
 
-                var fin0 = Vector512.Equals(v0, v0);
-                var fin1 = Vector512.Equals(v1, v1);
+                var fin0 = Vector512.BitwiseAnd(Vector512.Equals(v0, v0), Vector512.LessThan(Vector512.Abs(v0), vPosInf));
+                var fin1 = Vector512.BitwiseAnd(Vector512.Equals(v1, v1), Vector512.LessThan(Vector512.Abs(v1), vPosInf));
 
                 var minVec = Vector512.Min(
                     Vector512.ConditionalSelect(fin0, v0, vPosInf),
@@ -440,14 +448,18 @@ public static class SimdQuantizer
                 float* bSrc = sbSrc + ib * 32;
                 var vDm = Vector512.Create(dm);
                 var vInvD = Vector512.Create(invD);
+                var vZeroF = Vector512<float>.Zero;
+                var vFifteenF = Vector512.Create(15.0f);
 
                 var v0 = Vector512.Load(bSrc);
-                var q0 = Avx512F.ConvertToVector512Int32(Vector512.Multiply(Vector512.Add(v0, vDm), vInvD));
+                v0 = Vector512.ConditionalSelect(Vector512.BitwiseAnd(Vector512.Equals(v0, v0), Vector512.LessThan(Vector512.Abs(v0), vPosInf)), v0, vZeroF);
+                var q0 = Avx512F.ConvertToVector512Int32(Vector512.Min(Vector512.Max(Vector512.Multiply(Vector512.Add(v0, vDm), vInvD), vZeroF), vFifteenF));
                 q0 = Vector512.Min(Vector512.Max(q0, vZeroInt), vFifteenInt);
                 Avx512F.ConvertToVector128Byte(q0).Store(bL);
 
                 var v1 = Vector512.Load(bSrc + 16);
-                var q1 = Avx512F.ConvertToVector512Int32(Vector512.Multiply(Vector512.Add(v1, vDm), vInvD));
+                v1 = Vector512.ConditionalSelect(Vector512.BitwiseAnd(Vector512.Equals(v1, v1), Vector512.LessThan(Vector512.Abs(v1), vPosInf)), v1, vZeroF);
+                var q1 = Avx512F.ConvertToVector512Int32(Vector512.Min(Vector512.Max(Vector512.Multiply(Vector512.Add(v1, vDm), vInvD), vZeroF), vFifteenF));
                 q1 = Vector512.Min(Vector512.Max(q1, vZeroInt), vFifteenInt);
                 Avx512F.ConvertToVector128Byte(q1).Store(bL + 16);
             }
@@ -487,10 +499,10 @@ public static class SimdQuantizer
                 var v2 = Vector256.Load(bSrc + 16);
                 var v3 = Vector256.Load(bSrc + 24);
 
-                var fin0 = Vector256.Equals(v0, v0);
-                var fin1 = Vector256.Equals(v1, v1);
-                var fin2 = Vector256.Equals(v2, v2);
-                var fin3 = Vector256.Equals(v3, v3);
+                var fin0 = Vector256.BitwiseAnd(Vector256.Equals(v0, v0), Vector256.LessThan(Vector256.Abs(v0), vPosInf));
+                var fin1 = Vector256.BitwiseAnd(Vector256.Equals(v1, v1), Vector256.LessThan(Vector256.Abs(v1), vPosInf));
+                var fin2 = Vector256.BitwiseAnd(Vector256.Equals(v2, v2), Vector256.LessThan(Vector256.Abs(v2), vPosInf));
+                var fin3 = Vector256.BitwiseAnd(Vector256.Equals(v3, v3), Vector256.LessThan(Vector256.Abs(v3), vPosInf));
 
                 var minVec = Vector256.Min(
                     Vector256.Min(Vector256.ConditionalSelect(fin0, v0, vPosInf), Vector256.ConditionalSelect(fin1, v1, vPosInf)),
@@ -540,15 +552,26 @@ public static class SimdQuantizer
                 float* bSrc = sbSrc + ib * 32;
                 var vDm = Vector256.Create(dm);
                 var vInvD = Vector256.Create(invD);
+                var vZeroF = Vector256<float>.Zero;
+                var vFifteenF = Vector256.Create(15.0f);
 
-                var q0 = Vector256.Min(Vector256.Max(Avx.ConvertToVector256Int32(Vector256.Multiply(Vector256.Add(Vector256.Load(bSrc), vDm), vInvD)), vZeroInt), vFifteenInt);
-                var q1 = Vector256.Min(Vector256.Max(Avx.ConvertToVector256Int32(Vector256.Multiply(Vector256.Add(Vector256.Load(bSrc + 8), vDm), vInvD)), vZeroInt), vFifteenInt);
+                var v0 = Vector256.Load(bSrc);
+                var v1 = Vector256.Load(bSrc + 8);
+                var v2 = Vector256.Load(bSrc + 16);
+                var v3 = Vector256.Load(bSrc + 24);
+                v0 = Vector256.ConditionalSelect(Vector256.BitwiseAnd(Vector256.Equals(v0, v0), Vector256.LessThan(Vector256.Abs(v0), vPosInf)), v0, vZeroF);
+                v1 = Vector256.ConditionalSelect(Vector256.BitwiseAnd(Vector256.Equals(v1, v1), Vector256.LessThan(Vector256.Abs(v1), vPosInf)), v1, vZeroF);
+                v2 = Vector256.ConditionalSelect(Vector256.BitwiseAnd(Vector256.Equals(v2, v2), Vector256.LessThan(Vector256.Abs(v2), vPosInf)), v2, vZeroF);
+                v3 = Vector256.ConditionalSelect(Vector256.BitwiseAnd(Vector256.Equals(v3, v3), Vector256.LessThan(Vector256.Abs(v3), vPosInf)), v3, vZeroF);
+
+                var q0 = Vector256.Min(Vector256.Max(Avx.ConvertToVector256Int32(Vector256.Min(Vector256.Max(Vector256.Multiply(Vector256.Add(v0, vDm), vInvD), vZeroF), vFifteenF)), vZeroInt), vFifteenInt);
+                var q1 = Vector256.Min(Vector256.Max(Avx.ConvertToVector256Int32(Vector256.Min(Vector256.Max(Vector256.Multiply(Vector256.Add(v1, vDm), vInvD), vZeroF), vFifteenF)), vZeroInt), vFifteenInt);
                 var p01 = Sse2.PackSignedSaturate(q0.GetLower(), q0.GetUpper());
                 var p23 = Sse2.PackSignedSaturate(q1.GetLower(), q1.GetUpper());
                 Sse2.PackUnsignedSaturate(p01, p23).Store(bL);
 
-                var q2 = Vector256.Min(Vector256.Max(Avx.ConvertToVector256Int32(Vector256.Multiply(Vector256.Add(Vector256.Load(bSrc + 16), vDm), vInvD)), vZeroInt), vFifteenInt);
-                var q3 = Vector256.Min(Vector256.Max(Avx.ConvertToVector256Int32(Vector256.Multiply(Vector256.Add(Vector256.Load(bSrc + 24), vDm), vInvD)), vZeroInt), vFifteenInt);
+                var q2 = Vector256.Min(Vector256.Max(Avx.ConvertToVector256Int32(Vector256.Min(Vector256.Max(Vector256.Multiply(Vector256.Add(v2, vDm), vInvD), vZeroF), vFifteenF)), vZeroInt), vFifteenInt);
+                var q3 = Vector256.Min(Vector256.Max(Avx.ConvertToVector256Int32(Vector256.Min(Vector256.Max(Vector256.Multiply(Vector256.Add(v3, vDm), vInvD), vZeroF), vFifteenF)), vZeroInt), vFifteenInt);
                 var p45 = Sse2.PackSignedSaturate(q2.GetLower(), q2.GetUpper());
                 var p67 = Sse2.PackSignedSaturate(q3.GetLower(), q3.GetUpper());
                 Sse2.PackUnsignedSaturate(p45, p67).Store(bL + 16);
@@ -582,6 +605,7 @@ public static class SimdQuantizer
                 for (int i = 0; i < 32; i++)
                 {
                     float v = bSrc[i];
+                    if (!float.IsFinite(v)) continue;
                     if (v < bMin) bMin = v;
                     if (v > bMax) bMax = v;
                 }
@@ -619,7 +643,8 @@ public static class SimdQuantizer
 
                 for (int i = 0; i < 32; i++)
                 {
-                    int q = invD > 0f ? (int)MathF.Round((bSrc[i] + dm) * invD) : 0;
+                    float raw = float.IsFinite(bSrc[i]) ? bSrc[i] : 0f;
+                    int q = invD > 0f ? (int)Math.Clamp(MathF.Round((raw + dm) * invD), 0f, 15f) : 0;
                     bL[i] = (byte)Math.Clamp(q, 0, 15);
                 }
             }
@@ -664,8 +689,8 @@ public static class SimdQuantizer
             SetScaleMinK4(j, sbDst->Scales, sc[j], m[j]);
         }
 
-        sbDst->D = (Half)(maxScale / 63.0f);
-        sbDst->DMin = (Half)(maxMin / 63.0f);
+        sbDst->D = (Half)Math.Min(maxScale / 63.0f, (float)Half.MaxValue);
+        sbDst->DMin = (Half)Math.Min(maxMin / 63.0f, (float)Half.MaxValue);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1262,6 +1287,11 @@ public static class SimdQuantizer
                     var v1 = Vector512.Load(s + 16);
                     var v2 = Vector512.Load(s + 32);
                     var v3 = Vector512.Load(s + 48);
+                    var vPosInf = Vector512.Create(float.PositiveInfinity);
+                    v0 = Vector512.ConditionalSelect(Vector512.BitwiseAnd(Vector512.Equals(v0, v0), Vector512.LessThan(Vector512.Abs(v0), vPosInf)), v0, vZero);
+                    v1 = Vector512.ConditionalSelect(Vector512.BitwiseAnd(Vector512.Equals(v1, v1), Vector512.LessThan(Vector512.Abs(v1), vPosInf)), v1, vZero);
+                    v2 = Vector512.ConditionalSelect(Vector512.BitwiseAnd(Vector512.Equals(v2, v2), Vector512.LessThan(Vector512.Abs(v2), vPosInf)), v2, vZero);
+                    v3 = Vector512.ConditionalSelect(Vector512.BitwiseAnd(Vector512.Equals(v3, v3), Vector512.LessThan(Vector512.Abs(v3), vPosInf)), v3, vZero);
 
                     var sum16 = Vector512.Add(Vector512.Add(v0, v1), Vector512.Add(v2, v3));
                     float sum = ReduceSum16Tree(sum16);
@@ -1308,6 +1338,15 @@ public static class SimdQuantizer
                     var v2Hi = Vector256.Load(s + 40);
                     var v3Lo = Vector256.Load(s + 48);
                     var v3Hi = Vector256.Load(s + 56);
+                    var vPosInf = Vector256.Create(float.PositiveInfinity);
+                    v0Lo = Vector256.ConditionalSelect(Vector256.BitwiseAnd(Vector256.Equals(v0Lo, v0Lo), Vector256.LessThan(Vector256.Abs(v0Lo), vPosInf)), v0Lo, vZero);
+                    v0Hi = Vector256.ConditionalSelect(Vector256.BitwiseAnd(Vector256.Equals(v0Hi, v0Hi), Vector256.LessThan(Vector256.Abs(v0Hi), vPosInf)), v0Hi, vZero);
+                    v1Lo = Vector256.ConditionalSelect(Vector256.BitwiseAnd(Vector256.Equals(v1Lo, v1Lo), Vector256.LessThan(Vector256.Abs(v1Lo), vPosInf)), v1Lo, vZero);
+                    v1Hi = Vector256.ConditionalSelect(Vector256.BitwiseAnd(Vector256.Equals(v1Hi, v1Hi), Vector256.LessThan(Vector256.Abs(v1Hi), vPosInf)), v1Hi, vZero);
+                    v2Lo = Vector256.ConditionalSelect(Vector256.BitwiseAnd(Vector256.Equals(v2Lo, v2Lo), Vector256.LessThan(Vector256.Abs(v2Lo), vPosInf)), v2Lo, vZero);
+                    v2Hi = Vector256.ConditionalSelect(Vector256.BitwiseAnd(Vector256.Equals(v2Hi, v2Hi), Vector256.LessThan(Vector256.Abs(v2Hi), vPosInf)), v2Hi, vZero);
+                    v3Lo = Vector256.ConditionalSelect(Vector256.BitwiseAnd(Vector256.Equals(v3Lo, v3Lo), Vector256.LessThan(Vector256.Abs(v3Lo), vPosInf)), v3Lo, vZero);
+                    v3Hi = Vector256.ConditionalSelect(Vector256.BitwiseAnd(Vector256.Equals(v3Hi, v3Hi), Vector256.LessThan(Vector256.Abs(v3Hi), vPosInf)), v3Hi, vZero);
 
                     var sumLo = Vector256.Add(Vector256.Add(v0Lo, v1Lo), Vector256.Add(v2Lo, v3Lo));
                     var sumHi = Vector256.Add(Vector256.Add(v0Hi, v1Hi), Vector256.Add(v2Hi, v3Hi));
@@ -1388,8 +1427,16 @@ public static class SimdQuantizer
             // Identical pairwise tree reduction order as AVX-512 & AVX2 for bit-exact parity
             for (int k = 0; k < 8; k++)
             {
-                float lo = (s[k] + s[k + 16]) + (s[k + 32] + s[k + 48]);
-                float hi = (s[k + 8] + s[k + 24]) + (s[k + 40] + s[k + 56]);
+                float s0 = float.IsFinite(s[k]) ? s[k] : 0f;
+                float s1 = float.IsFinite(s[k + 16]) ? s[k + 16] : 0f;
+                float s2 = float.IsFinite(s[k + 32]) ? s[k + 32] : 0f;
+                float s3 = float.IsFinite(s[k + 48]) ? s[k + 48] : 0f;
+                float s4 = float.IsFinite(s[k + 8]) ? s[k + 8] : 0f;
+                float s5 = float.IsFinite(s[k + 24]) ? s[k + 24] : 0f;
+                float s6 = float.IsFinite(s[k + 40]) ? s[k + 40] : 0f;
+                float s7 = float.IsFinite(s[k + 56]) ? s[k + 56] : 0f;
+                float lo = (s0 + s1) + (s2 + s3);
+                float hi = (s4 + s5) + (s6 + s7);
                 buf8[k] = lo + hi;
             }
             float sum = ReduceSum8Scalar(buf8);
@@ -1398,14 +1445,14 @@ public static class SimdQuantizer
             ulong bits = 0;
             for (int k = 0; k < 8; k++)
             {
-                float d0 = s[k] - bias;
-                float d16 = s[k + 16] - bias;
-                float d32 = s[k + 32] - bias;
-                float d48 = s[k + 48] - bias;
-                float d8 = s[k + 8] - bias;
-                float d24 = s[k + 24] - bias;
-                float d40 = s[k + 40] - bias;
-                float d56 = s[k + 56] - bias;
+                float d0 = (float.IsFinite(s[k]) ? s[k] : 0f) - bias;
+                float d16 = (float.IsFinite(s[k + 16]) ? s[k + 16] : 0f) - bias;
+                float d32 = (float.IsFinite(s[k + 32]) ? s[k + 32] : 0f) - bias;
+                float d48 = (float.IsFinite(s[k + 48]) ? s[k + 48] : 0f) - bias;
+                float d8 = (float.IsFinite(s[k + 8]) ? s[k + 8] : 0f) - bias;
+                float d24 = (float.IsFinite(s[k + 24]) ? s[k + 24] : 0f) - bias;
+                float d40 = (float.IsFinite(s[k + 40]) ? s[k + 40] : 0f) - bias;
+                float d56 = (float.IsFinite(s[k + 56]) ? s[k + 56] : 0f) - bias;
 
                 if (d0 >= 0.0f) bits |= 1UL << k;
                 if (d8 >= 0.0f) bits |= 1UL << (k + 8);
@@ -1576,10 +1623,12 @@ public static class SimdQuantizer
         if (Avx512F.IsSupported && len >= 16)
         {
             var vMax = Vector512<float>.Zero;
+            var vPosInf = Vector512.Create(float.PositiveInfinity);
             for (; i + 16 <= len; i += 16)
             {
                 var v = Vector512.Load(pSrc + i);
-                var abs = Vector512.ConditionalSelect(Vector512.Equals(v, v), Vector512.Abs(v), Vector512<float>.Zero);
+                var isFinite = Vector512.BitwiseAnd(Vector512.Equals(v, v), Vector512.LessThan(Vector512.Abs(v), vPosInf));
+                var abs = Vector512.ConditionalSelect(isFinite, Vector512.Abs(v), Vector512<float>.Zero);
                 vMax = Vector512.Max(vMax, abs);
             }
             amax = HorizontalMax512(vMax);
@@ -1587,10 +1636,12 @@ public static class SimdQuantizer
         else if (Avx2.IsSupported && len >= 8)
         {
             var vMax = Vector256<float>.Zero;
+            var vPosInf = Vector256.Create(float.PositiveInfinity);
             for (; i + 8 <= len; i += 8)
             {
                 var v = Vector256.Load(pSrc + i);
-                var abs = Vector256.ConditionalSelect(Vector256.Equals(v, v), Vector256.Abs(v), Vector256<float>.Zero);
+                var isFinite = Vector256.BitwiseAnd(Vector256.Equals(v, v), Vector256.LessThan(Vector256.Abs(v), vPosInf));
+                var abs = Vector256.ConditionalSelect(isFinite, Vector256.Abs(v), Vector256<float>.Zero);
                 vMax = Vector256.Max(vMax, abs);
             }
             amax = HorizontalMax256(vMax);
@@ -1598,7 +1649,9 @@ public static class SimdQuantizer
 
         for (; i < len; i++)
         {
-            float abs = MathF.Abs(pSrc[i]);
+            float raw = pSrc[i];
+            if (!float.IsFinite(raw)) continue;
+            float abs = MathF.Abs(raw);
             if (abs > amax) amax = abs;
         }
 

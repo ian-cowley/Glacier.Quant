@@ -191,14 +191,43 @@ public sealed class TriAttentionCalibrationResult
         int ropeDim = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(header.Slice(28, 4)));
         int freqCount = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(header.Slice(32, 4)));
 
+        const int MaxLayers = 1024;
+        const int MaxHeads = 1024;
+        const int MaxHeadDim = 16_384;
+        if (numLayers <= 0 || numLayers > MaxLayers)
+            throw new InvalidDataException($"Corrupt TriAttention header: num_layers ({numLayers}) out of range.");
+        if (numKvHeads <= 0 || numKvHeads > MaxHeads)
+            throw new InvalidDataException($"Corrupt TriAttention header: num_kv_heads ({numKvHeads}) out of range.");
+        if (numQHeads <= 0 || numQHeads > MaxHeads || numQHeads < numKvHeads || numQHeads % numKvHeads != 0)
+            throw new InvalidDataException($"Corrupt TriAttention header: num_q_heads ({numQHeads}) incompatible with num_kv_heads ({numKvHeads}).");
+        if (headDim <= 0 || headDim > MaxHeadDim)
+            throw new InvalidDataException($"Corrupt TriAttention header: head_dim ({headDim}) out of range.");
+        if (ropeDim <= 0 || ropeDim > headDim || (ropeDim & 1) != 0)
+            throw new InvalidDataException($"Corrupt TriAttention header: rope_dim ({ropeDim}) must be positive, even, and <= head_dim ({headDim}).");
         if (freqCount != ropeDim / 2)
             throw new InvalidDataException($"Corrupt TriAttention header: freq_count ({freqCount}) != rope_dim / 2 ({ropeDim / 2}).");
 
-        int qLen = checked(numLayers * numKvHeads * ropeDim);
-        int rLen = checked(numLayers * numKvHeads * freqCount);
+        long qLenLong = checked((long)numLayers * numKvHeads * ropeDim);
+        long rLenLong = checked((long)numLayers * numKvHeads * freqCount);
+        long payloadBytes = checked((qLenLong + rLenLong) * sizeof(float));
+        if (stream.CanSeek && payloadBytes > stream.Length - stream.Position)
+            throw new InvalidDataException($"Corrupt TriAttention sidecar: payload requires {payloadBytes} bytes but only {stream.Length - stream.Position} bytes remain.");
+
+        int qLen = checked((int)qLenLong);
+        int rLen = checked((int)rLenLong);
 
         float[] qCenter = ReadFloatArrayLittleEndian(stream, qLen);
         float[] rFreq = ReadFloatArrayLittleEndian(stream, rLen);
+        for (int i = 0; i < qCenter.Length; i++)
+        {
+            if (!float.IsFinite(qCenter[i]))
+                throw new InvalidDataException($"Corrupt TriAttention sidecar: non-finite QCenter value at index {i}.");
+        }
+        for (int i = 0; i < rFreq.Length; i++)
+        {
+            if (!float.IsFinite(rFreq[i]) || rFreq[i] < 0f || rFreq[i] > 1f)
+                throw new InvalidDataException($"Corrupt TriAttention sidecar: invalid MeanResultantLength {rFreq[i]} at index {i}; expected [0, 1].");
+        }
 
         return new TriAttentionCalibrationResult(numLayers, numKvHeads, numQHeads, headDim, ropeDim, qCenter, rFreq);
     }
