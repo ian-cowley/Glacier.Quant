@@ -11,4 +11,15 @@ BenchmarkDotNet.Artifacts/
 appsettings*.json
 !appsettings.template.json
 *.env*
+.env
+.env.*
+*.vault
+.vault_pass
+*.pem
+*.key
+*.pfx
+*.p12
+*.db
+*.db-shm
+*.db-wal
 !.env.example

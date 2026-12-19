@@ -15,7 +15,7 @@ public sealed class CalibrationDataset
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(hiddenDim);
         ArgumentNullException.ThrowIfNull(activations);
 
-        if (activations.Length < numTokens * hiddenDim)
+        if (activations.Length < checked((long)numTokens * hiddenDim))
             throw new ArgumentException("Activations array length does not match token and dimension counts.");
 
         NumTokens = numTokens;

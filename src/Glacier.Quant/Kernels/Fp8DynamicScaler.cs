@@ -20,7 +20,9 @@ public static class Fp8DynamicScaler
         int hiddenDim,
         Span<float> channelMeans)
     {
-        if (activations.Length != numTokens * hiddenDim)
+        ArgumentOutOfRangeException.ThrowIfNegative(numTokens);
+        ArgumentOutOfRangeException.ThrowIfNegative(hiddenDim);
+        if (activations.Length != checked((long)numTokens * hiddenDim))
             throw new ArgumentException("Activations length does not match token and dimension counts.");
         if (channelMeans.Length < hiddenDim)
             throw new ArgumentException("Channel means buffer is too small.");

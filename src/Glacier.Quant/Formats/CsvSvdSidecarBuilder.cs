@@ -185,12 +185,43 @@ public sealed class CsvSvdSidecar
         int clusters = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(header.Slice(24, 4)));
         int rowBytes = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(header.Slice(28, 4)));
 
+        const int MaxVocab = 2_000_000;
+        const int MaxDim = 65_536;
+        const int MaxClusters = 65_536;
+        if (vocab <= 0 || vocab > MaxVocab)
+            throw new InvalidDataException($"Corrupt CSV-SVD header: vocab ({vocab}) out of range.");
+        if (dim <= 0 || dim > MaxDim)
+            throw new InvalidDataException($"Corrupt CSV-SVD header: dim ({dim}) out of range.");
+        if (rank <= 0 || rank > dim || (rank % BlockQ8_0.BlockSize) != 0)
+            throw new InvalidDataException($"Corrupt CSV-SVD header: rank ({rank}) must be positive, <= dim ({dim}), and a multiple of {BlockQ8_0.BlockSize}.");
+        if (clusters <= 0 || clusters > MaxClusters)
+            throw new InvalidDataException($"Corrupt CSV-SVD header: clusters ({clusters}) out of range.");
+        int expectedRowBytes = checked((rank / BlockQ8_0.BlockSize) * 34);
+        if (rowBytes != expectedRowBytes)
+            throw new InvalidDataException($"Corrupt CSV-SVD header: rowBytes ({rowBytes}) != expected ({expectedRowBytes}).");
+
+        long payloadBytes = checked(
+            checked((long)rank * dim * sizeof(float)) +
+            checked((long)vocab * rowBytes) +
+            checked((long)vocab * sizeof(float)) +
+            checked((long)clusters * dim * sizeof(ushort)) +
+            checked((long)vocab * sizeof(ushort)) +
+            checked((long)vocab * sizeof(float)) +
+            checked((long)clusters * sizeof(float)));
+        if (stream.CanSeek && payloadBytes > stream.Length - stream.Position)
+            throw new InvalidDataException($"Corrupt CSV-SVD sidecar: payload requires {payloadBytes} bytes but only {stream.Length - stream.Position} bytes remain.");
+
         float[] vr = ReadFloatArray(stream, checked(rank * dim));
         byte[] wTildeQ8 = new byte[checked(vocab * rowBytes)];
         stream.ReadExactly(wTildeQ8);
         float[] delta = ReadFloatArray(stream, vocab);
         Half[] centroids = ReadHalfArray(stream, checked(clusters * dim));
         ushort[] cid = ReadUInt16Array(stream, vocab);
+        for (int i = 0; i < cid.Length; i++)
+        {
+            if (cid[i] >= clusters)
+                throw new InvalidDataException($"Corrupt CSV-SVD sidecar: cluster id {cid[i]} >= clusters ({clusters}) at row {i}.");
+        }
         float[] rho = ReadFloatArray(stream, vocab);
         float[] rc = ReadFloatArray(stream, clusters);
 

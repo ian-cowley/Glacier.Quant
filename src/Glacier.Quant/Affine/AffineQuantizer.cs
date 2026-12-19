@@ -134,12 +134,19 @@ public static unsafe class AffineQuantizer
                 var vZp = Vector256.Create(zp);
                 var vMin = Vector256.Create(qmin);
                 var vMax = Vector256.Create(qmax);
+                var vMinF = Vector256.Create((float)(qmin - zp));
+                var vMaxF = Vector256.Create((float)(qmax - zp));
+                var vPosInf = Vector256.Create(float.PositiveInfinity);
 
                 for (; i <= src.Length - 8; i += 8)
                 {
                     var vf = Vector256.Load(pSrc + i);
-                    vf = Vector256.ConditionalSelect(Vector256.Equals(vf, vf), vf, Vector256<float>.Zero);
+                    var isFinite = Vector256.BitwiseAnd(
+                        Vector256.Equals(vf, vf),
+                        Vector256.LessThan(Vector256.Abs(vf), vPosInf));
+                    vf = Vector256.ConditionalSelect(isFinite, vf, Vector256<float>.Zero);
                     var vScaled = Avx.RoundToNearestInteger(Vector256.Multiply(vf, vInvScale));
+                    vScaled = Vector256.Min(Vector256.Max(vScaled, vMinF), vMaxF);
                     var vInt = Vector256.Add(Avx.ConvertToVector256Int32(vScaled), vZp);
                     vInt = Vector256.Min(Vector256.Max(vInt, vMin), vMax);
 
@@ -153,7 +160,8 @@ public static unsafe class AffineQuantizer
             for (; i < src.Length; i++)
             {
                 float v = float.IsFinite(pSrc[i]) ? pSrc[i] : 0.0f;
-                int q = (int)MathF.Round(v * invScale, MidpointRounding.ToEven) + zp;
+                float scaled = Math.Clamp(MathF.Round(v * invScale, MidpointRounding.ToEven), (float)(qmin - zp), (float)(qmax - zp));
+                int q = (int)scaled + zp;
                 pDst[i] = (sbyte)Math.Clamp(q, qmin, qmax);
             }
         }
@@ -184,12 +192,19 @@ public static unsafe class AffineQuantizer
                 var vZp = Vector256.Create(zp);
                 var vMin = Vector256.Create(qmin);
                 var vMax = Vector256.Create(qmax);
+                var vMinF = Vector256.Create((float)(qmin - zp));
+                var vMaxF = Vector256.Create((float)(qmax - zp));
+                var vPosInf = Vector256.Create(float.PositiveInfinity);
 
                 for (; i <= src.Length - 8; i += 8)
                 {
                     var vf = Vector256.Load(pSrc + i);
-                    vf = Vector256.ConditionalSelect(Vector256.Equals(vf, vf), vf, Vector256<float>.Zero);
+                    var isFinite = Vector256.BitwiseAnd(
+                        Vector256.Equals(vf, vf),
+                        Vector256.LessThan(Vector256.Abs(vf), vPosInf));
+                    vf = Vector256.ConditionalSelect(isFinite, vf, Vector256<float>.Zero);
                     var vScaled = Avx.RoundToNearestInteger(Vector256.Multiply(vf, vInvScale));
+                    vScaled = Vector256.Min(Vector256.Max(vScaled, vMinF), vMaxF);
                     var vInt = Vector256.Add(Avx.ConvertToVector256Int32(vScaled), vZp);
                     vInt = Vector256.Min(Vector256.Max(vInt, vMin), vMax);
 
@@ -203,7 +218,8 @@ public static unsafe class AffineQuantizer
             for (; i < src.Length; i++)
             {
                 float v = float.IsFinite(pSrc[i]) ? pSrc[i] : 0.0f;
-                int q = (int)MathF.Round(v * invScale, MidpointRounding.ToEven) + zp;
+                float scaled = Math.Clamp(MathF.Round(v * invScale, MidpointRounding.ToEven), (float)(qmin - zp), (float)(qmax - zp));
+                int q = (int)scaled + zp;
                 pDst[i] = (byte)Math.Clamp(q, qmin, qmax);
             }
         }
@@ -463,12 +479,19 @@ public static unsafe class AffineQuantizer
             var vZp = Vector256.Create(zp);
             var vMin = Vector256.Create(qmin);
             var vMax = Vector256.Create(qmax);
+            var vMinF = Vector256.Create((float)(qmin - zp));
+            var vMaxF = Vector256.Create((float)(qmax - zp));
+            var vPosInf = Vector256.Create(float.PositiveInfinity);
 
             for (; i <= src.Length - 8; i += 8)
             {
                 var vf = Vector256.Load(pSrc + i);
-                vf = Vector256.ConditionalSelect(Vector256.Equals(vf, vf), vf, Vector256<float>.Zero);
+                var isFinite = Vector256.BitwiseAnd(
+                    Vector256.Equals(vf, vf),
+                    Vector256.LessThan(Vector256.Abs(vf), vPosInf));
+                vf = Vector256.ConditionalSelect(isFinite, vf, Vector256<float>.Zero);
                 var vScaled = Avx.RoundToNearestInteger(Vector256.Multiply(vf, vInvScale));
+                vScaled = Vector256.Min(Vector256.Max(vScaled, vMinF), vMaxF);
                 var vInt = Vector256.Add(Avx.ConvertToVector256Int32(vScaled), vZp);
                 vInt = Vector256.Min(Vector256.Max(vInt, vMin), vMax);
 
@@ -480,7 +503,8 @@ public static unsafe class AffineQuantizer
             for (; i < src.Length; i++)
             {
                 float v = float.IsFinite(pSrc[i]) ? pSrc[i] : 0.0f;
-                int q = (int)MathF.Round(v * invScale, MidpointRounding.ToEven) + zp;
+                float scaled = Math.Clamp(MathF.Round(v * invScale, MidpointRounding.ToEven), (float)(qmin - zp), (float)(qmax - zp));
+                int q = (int)scaled + zp;
                 pDst[i] = (sbyte)Math.Clamp(q, qmin, qmax);
             }
         }
@@ -496,12 +520,19 @@ public static unsafe class AffineQuantizer
             var vZp = Vector256.Create(zp);
             var vMin = Vector256.Create(qmin);
             var vMax = Vector256.Create(qmax);
+            var vMinF = Vector256.Create((float)(qmin - zp));
+            var vMaxF = Vector256.Create((float)(qmax - zp));
+            var vPosInf = Vector256.Create(float.PositiveInfinity);
 
             for (; i <= src.Length - 8; i += 8)
             {
                 var vf = Vector256.Load(pSrc + i);
-                vf = Vector256.ConditionalSelect(Vector256.Equals(vf, vf), vf, Vector256<float>.Zero);
+                var isFinite = Vector256.BitwiseAnd(
+                    Vector256.Equals(vf, vf),
+                    Vector256.LessThan(Vector256.Abs(vf), vPosInf));
+                vf = Vector256.ConditionalSelect(isFinite, vf, Vector256<float>.Zero);
                 var vScaled = Avx.RoundToNearestInteger(Vector256.Multiply(vf, vInvScale));
+                vScaled = Vector256.Min(Vector256.Max(vScaled, vMinF), vMaxF);
                 var vInt = Vector256.Add(Avx.ConvertToVector256Int32(vScaled), vZp);
                 vInt = Vector256.Min(Vector256.Max(vInt, vMin), vMax);
 
@@ -513,7 +544,8 @@ public static unsafe class AffineQuantizer
             for (; i < src.Length; i++)
             {
                 float v = float.IsFinite(pSrc[i]) ? pSrc[i] : 0.0f;
-                int q = (int)MathF.Round(v * invScale, MidpointRounding.ToEven) + zp;
+                float scaled = Math.Clamp(MathF.Round(v * invScale, MidpointRounding.ToEven), (float)(qmin - zp), (float)(qmax - zp));
+                int q = (int)scaled + zp;
                 pDst[i] = (byte)Math.Clamp(q, qmin, qmax);
             }
         }
