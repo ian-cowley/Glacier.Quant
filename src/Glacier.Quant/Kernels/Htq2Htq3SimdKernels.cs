@@ -523,6 +523,35 @@ public static unsafe class Htq2Htq3SimdKernels
         return Avx.Add(acc0, acc1);
     }
 
+    /// <summary>
+    /// Converts 4 IEEE-754 binary16 values packed in <see cref="ushort"/> bit patterns to FP32 using pure VEX/SSE4.1
+    /// instructions (zero function calls, zero <c>vzeroupper</c>, avoiding RyuJIT's non-AVX-512 <c>Half.op_Explicit</c> call path).
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static Vector128<float> ConvertFourHalfToSingleSse41(ushort h0, ushort h1, ushort h2, ushort h3)
+    {
+        Vector128<int> v = Vector128.Create((int)h0, (int)h1, (int)h2, (int)h3);
+        Vector128<int> sign = Sse2.ShiftLeftLogical(Sse2.And(v, Vector128.Create(0x8000)), 16);
+        Vector128<int> abs = Sse2.And(v, Vector128.Create(0x7FFF));
+        Vector128<int> expMant = Sse2.ShiftLeftLogical(abs, 13);
+        Vector128<int> normalBits = Sse2.Add(expMant, Vector128.Create(0x38000000));
+
+        // Zero & subnormal FP16 (exp == 0, abs < 0x0400): FTZ-safe normal FP32 subtraction (2^-14 * (1 + m/1024) - 2^-14).
+        Vector128<int> isDenorm = Sse2.CompareLessThan(abs, Vector128.Create(0x0400));
+        Vector128<int> denormBiased = Sse2.Add(expMant, Vector128.Create(0x38800000));
+        Vector128<float> denormVal = Sse.Subtract(denormBiased.AsSingle(), Vector128.Create(BitConverter.Int32BitsToSingle(0x38800000)));
+        Vector128<int> finiteBits = Sse41.BlendVariable(normalBits.AsByte(), denormVal.AsByte(), isDenorm.AsByte()).AsInt32();
+
+        // Inf & NaN FP16 (exp == 31, abs > 0x7BFF): set exponent 0xFF and quiet NaN bit when mantissa != 0.
+        Vector128<int> isInfOrNan = Sse2.CompareGreaterThan(abs, Vector128.Create(0x7BFF));
+        Vector128<int> isNan = Sse2.CompareGreaterThan(abs, Vector128.Create(0x7C00));
+        Vector128<int> specialMask = Sse2.Or(
+            Sse2.And(isInfOrNan, Vector128.Create(0x7F800000)),
+            Sse2.And(isNan, Vector128.Create(0x00400000)));
+
+        return Sse2.Or(Sse2.Or(finiteBits, specialMask), sign).AsSingle();
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static void GemvHtq2Avx2Core(byte* pQ2, Half* pSc, float* pX, float* pY, int r0, int r1, int blocksPerRow)
     {
@@ -537,6 +566,7 @@ public static unsafe class Htq2Htq3SimdKernels
             (byte)8, 8, 8, 8, 9, 9, 9, 9, 10, 10, 10, 10, 11, 11, 11, 11,
             (byte)12, 12, 12, 12, 13, 13, 13, 13, 14, 14, 14, 14, 15, 15, 15, 15);
         Vector256<byte> byteAdd = Vector256.Create(0x03020100).AsByte();
+        ushort* pScBits = (ushort*)pSc;
         bool useFma = Fma.IsSupported;
         nint rowStrideQ = (nint)blocksPerRow * 16;
 
@@ -567,10 +597,13 @@ public static unsafe class Htq2Htq3SimdKernels
                 Vector256<float> d2 = DotHtq2BlockAvx2(q2 + qbOff, xb, vLutBytes, m0c, shufLo8, shufHi8, byteAdd, useFma);
                 Vector256<float> d3 = DotHtq2BlockAvx2(q3 + qbOff, xb, vLutBytes, m0c, shufLo8, shufHi8, byteAdd, useFma);
 
-                Vector256<float> s0 = Vector256.Create((float)pSc[sc0 + b]);
-                Vector256<float> s1 = Vector256.Create((float)pSc[sc1 + b]);
-                Vector256<float> s2 = Vector256.Create((float)pSc[sc2 + b]);
-                Vector256<float> s3 = Vector256.Create((float)pSc[sc3 + b]);
+                Vector128<float> sc128 = ConvertFourHalfToSingleSse41(
+                    pScBits[sc0 + b], pScBits[sc1 + b], pScBits[sc2 + b], pScBits[sc3 + b]);
+                Vector256<float> sc256 = Vector256.Create(sc128, sc128);
+                Vector256<float> s0 = Avx.Permute(sc256, 0b00_00_00_00);
+                Vector256<float> s1 = Avx.Permute(sc256, 0b01_01_01_01);
+                Vector256<float> s2 = Avx.Permute(sc256, 0b10_10_10_10);
+                Vector256<float> s3 = Avx.Permute(sc256, 0b11_11_11_11);
 
                 if (useFma)
                 {
@@ -603,7 +636,9 @@ public static unsafe class Htq2Htq3SimdKernels
             {
                 float* xb = pX + ((nint)b << 6);
                 Vector256<float> d = DotHtq2BlockAvx2(qRow + (nint)b * 16, xb, vLutBytes, m0c, shufLo8, shufHi8, byteAdd, useFma);
-                Vector256<float> sc = Vector256.Create((float)pSc[scBase + b]);
+                ushort h = pScBits[scBase + b];
+                Vector128<float> sc128 = ConvertFourHalfToSingleSse41(h, h, h, h);
+                Vector256<float> sc = Vector256.Create(sc128, sc128);
                 tot = useFma ? Fma.MultiplyAdd(d, sc, tot) : Avx.Add(tot, Avx.Multiply(d, sc));
             }
             pY[r] = HorizontalSum(tot);
@@ -712,6 +747,7 @@ public static unsafe class Htq2Htq3SimdKernels
         var vShifts = Vector256.Create(0u, 3u, 6u, 9u, 12u, 15u, 18u, 21u);
         var vShifts7 = Vector256.Create(8u, 11u, 14u, 17u, 20u, 23u, 26u, 29u);
         var vMask = Vector256.Create(7);
+        ushort* pScBits = (ushort*)pSc;
         bool useFma = Fma.IsSupported;
         nint rowStrideQ = (nint)blocksPerRow * 24;
 
@@ -742,10 +778,13 @@ public static unsafe class Htq2Htq3SimdKernels
                 Vector256<float> d2 = DotHtq3BlockAvx2(q2 + qbOff, xb, vLut, vShifts, vShifts7, vMask, useFma);
                 Vector256<float> d3 = DotHtq3BlockAvx2(q3 + qbOff, xb, vLut, vShifts, vShifts7, vMask, useFma);
 
-                Vector256<float> s0 = Vector256.Create((float)pSc[sc0 + b]);
-                Vector256<float> s1 = Vector256.Create((float)pSc[sc1 + b]);
-                Vector256<float> s2 = Vector256.Create((float)pSc[sc2 + b]);
-                Vector256<float> s3 = Vector256.Create((float)pSc[sc3 + b]);
+                Vector128<float> sc128 = ConvertFourHalfToSingleSse41(
+                    pScBits[sc0 + b], pScBits[sc1 + b], pScBits[sc2 + b], pScBits[sc3 + b]);
+                Vector256<float> sc256 = Vector256.Create(sc128, sc128);
+                Vector256<float> s0 = Avx.Permute(sc256, 0b00_00_00_00);
+                Vector256<float> s1 = Avx.Permute(sc256, 0b01_01_01_01);
+                Vector256<float> s2 = Avx.Permute(sc256, 0b10_10_10_10);
+                Vector256<float> s3 = Avx.Permute(sc256, 0b11_11_11_11);
 
                 if (useFma)
                 {
@@ -778,7 +817,9 @@ public static unsafe class Htq2Htq3SimdKernels
             {
                 float* xb = pX + ((nint)b << 6);
                 Vector256<float> d = DotHtq3BlockAvx2(qRow + (nint)b * 24, xb, vLut, vShifts, vShifts7, vMask, useFma);
-                Vector256<float> sc = Vector256.Create((float)pSc[scBase + b]);
+                ushort h = pScBits[scBase + b];
+                Vector128<float> sc128 = ConvertFourHalfToSingleSse41(h, h, h, h);
+                Vector256<float> sc = Vector256.Create(sc128, sc128);
                 tot = useFma ? Fma.MultiplyAdd(d, sc, tot) : Avx.Add(tot, Avx.Multiply(d, sc));
             }
             pY[r] = HorizontalSum(tot);

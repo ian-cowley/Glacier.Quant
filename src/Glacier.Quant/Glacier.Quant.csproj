@@ -10,8 +10,8 @@
     
     <!-- Package Metadata -->
     <PackageId>Glacier.Quant</PackageId>
-    <Version>1.6.3</Version>
-    <PackageReleaseNotes>v1.6.3: Replaced branchy switch tables in GemvHtq2ScalarCore with branchless 4-float stack LUT + 4-way unroll; rewrote GemvHtq2Avx2Core with in-lane vpshufb codebook lookup and GemvHtq3Avx2Core with direct L1 VPBROADCASTD broadcast, 4-row register tiling with low YMM pressure, dual FMA accumulators, deferred row HorizontalSum, and 16-row cache-line-aligned parallel chunking.</PackageReleaseNotes>
+    <Version>1.6.4</Version>
+    <PackageReleaseNotes>v1.6.4: Added pure inline VEX/SSE4.1 ConvertFourHalfToSingleSse41 FP16-to-FP32 scale conversion (plus Avx.Permute broadcast) in GemvHtq2Avx2Core and GemvHtq3Avx2Core, eliminating RyuJIT Half.op_Explicit calls, vzeroupper transitions, and YMM register spills on non-AVX-512 AVX2 CPUs (Zen 2/3).</PackageReleaseNotes>
     <Authors>Ian Cowley</Authors>
     <Company>Glacier Software</Company>
     <Product>Glacier .NET 10 Ecosystem</Product>

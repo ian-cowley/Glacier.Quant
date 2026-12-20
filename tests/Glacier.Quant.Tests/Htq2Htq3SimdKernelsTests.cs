@@ -2,6 +2,8 @@ namespace Glacier.Quant.Tests;
 
 using System;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 using CsCheck;
 using Glacier.Quant.Kernels;
 using Xunit;
@@ -221,6 +223,36 @@ public sealed class Htq2Htq3SimdKernelsTests
                 AssertClose(y3Ref, y3Scalar, 1e-4f, $"HTQ3 ref/scalar r={rows} c={cols}");
                 AssertClose(y3Scalar, y3Simd, 1e-4f, $"HTQ3 scalar/simd r={rows} c={cols}");
                 AssertClose(y3Simd, y3Par, 0f, $"HTQ3 simd/parallel r={rows} c={cols}");
+            }
+        }
+    }
+
+    [Fact]
+    public void ConvertFourHalfToSingleSse41_ExhaustiveAll65536BitPatterns_MatchesIEEE754Half()
+    {
+        if (!Sse41.IsSupported)
+            return;
+
+        for (int i = 0; i <= 0xFFFF; i += 4)
+        {
+            ushort h0 = (ushort)i;
+            ushort h1 = (ushort)(i + 1);
+            ushort h2 = (ushort)(i + 2);
+            ushort h3 = (ushort)(i + 3);
+            Vector128<float> got = Htq2Htq3SimdKernels.ConvertFourHalfToSingleSse41(h0, h1, h2, h3);
+            ushort[] inputs = [h0, h1, h2, h3];
+            for (int lane = 0; lane < 4; lane++)
+            {
+                float expected = (float)BitConverter.UInt16BitsToHalf(inputs[lane]);
+                float actual = got.GetElement(lane);
+                if (float.IsNaN(expected))
+                {
+                    Assert.True(float.IsNaN(actual), $"Expected NaN for FP16 bits 0x{inputs[lane]:X4}, got {actual}");
+                }
+                else
+                {
+                    Assert.Equal(BitConverter.SingleToUInt32Bits(expected), BitConverter.SingleToUInt32Bits(actual));
+                }
             }
         }
     }
