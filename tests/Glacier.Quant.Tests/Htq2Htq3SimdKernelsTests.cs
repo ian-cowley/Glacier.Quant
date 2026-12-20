@@ -226,6 +226,75 @@ public sealed class Htq2Htq3SimdKernelsTests
     }
 
     [Fact]
+    public void Gemv_LargeMatrix_ExercisesMultiWorkerParallelFor_BitExactParity()
+    {
+        const int cols = 2048; // 32 blocks/row -> 256*32 = 8192 blocks crosses workers > 1 threshold.
+        int[] largeRows = [256, 257, 521];
+        var rng = new Random(20261222);
+
+        foreach (int rows in largeRows)
+        {
+            int scaleCount = Htq2Htq3SimdKernels.GetScaleCount(rows, cols);
+            var codes2 = new byte[rows * cols];
+            var codes3 = new byte[rows * cols];
+            var scales = new Half[scaleCount];
+            var xRot = new float[cols];
+
+            for (int i = 0; i < codes2.Length; i++)
+            {
+                codes2[i] = (byte)rng.Next(4);
+                codes3[i] = (byte)rng.Next(8);
+            }
+            for (int i = 0; i < scaleCount; i++)
+            {
+                scales[i] = (i % 11) switch
+                {
+                    0 => Half.Zero,
+                    1 => Half.Epsilon,
+                    2 => -Half.Epsilon,
+                    _ => (Half)(float)(rng.NextDouble() * 2.0 - 1.0)
+                };
+            }
+            for (int i = 0; i < cols; i++)
+                xRot[i] = (float)(rng.NextDouble() * 2.0 - 1.0);
+
+            // HTQ2
+            var q2 = new byte[Htq2Htq3SimdKernels.GetHtq2Q2Bytes(rows, cols)];
+            var sc2 = new Half[scaleCount];
+            Htq2Htq3SimdKernels.PackHtq2SoaMatrix(codes2, scales, rows, cols, q2, sc2);
+
+            var y2Scalar = new float[rows];
+            var y2Simd = new float[rows];
+            var y2Par = new float[rows];
+            Array.Fill(y2Par, float.NaN);
+
+            Htq2Htq3SimdKernels.GemvHtq2SoaScalar(q2, sc2, xRot, y2Scalar, rows, cols);
+            Htq2Htq3SimdKernels.GemvHtq2SoaAvx2(q2, sc2, xRot, y2Simd, rows, cols, parallelRows: false);
+            Htq2Htq3SimdKernels.GemvHtq2SoaAvx2(q2, sc2, xRot, y2Par, rows, cols, parallelRows: true);
+
+            AssertClose(y2Scalar, y2Simd, 1e-3f, $"HTQ2 large scalar/simd r={rows} c={cols}");
+            AssertClose(y2Simd, y2Par, 0f, $"HTQ2 large simd/parallel r={rows} c={cols}");
+
+            // HTQ3
+            var q3 = new byte[Htq2Htq3SimdKernels.GetHtq3Q3Bytes(rows, cols)];
+            var sc3 = new Half[scaleCount];
+            Htq2Htq3SimdKernels.PackHtq3SoaMatrix(codes3, scales, rows, cols, q3, sc3);
+
+            var y3Scalar = new float[rows];
+            var y3Simd = new float[rows];
+            var y3Par = new float[rows];
+            Array.Fill(y3Par, float.NaN);
+
+            Htq2Htq3SimdKernels.GemvHtq3SoaScalar(q3, sc3, xRot, y3Scalar, rows, cols);
+            Htq2Htq3SimdKernels.GemvHtq3SoaAvx2(q3, sc3, xRot, y3Simd, rows, cols, parallelRows: false);
+            Htq2Htq3SimdKernels.GemvHtq3SoaAvx2(q3, sc3, xRot, y3Par, rows, cols, parallelRows: true);
+
+            AssertClose(y3Scalar, y3Simd, 1e-3f, $"HTQ3 large scalar/simd r={rows} c={cols}");
+            AssertClose(y3Simd, y3Par, 0f, $"HTQ3 large simd/parallel r={rows} c={cols}");
+        }
+    }
+
+    [Fact]
     public void Gemv_ParallelRows_TailCoverage_And_SubnormalScales()
     {
         int[] bigPrimeRows = [128, 131, 257, 521];

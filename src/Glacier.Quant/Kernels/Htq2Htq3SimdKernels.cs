@@ -268,25 +268,29 @@ public static unsafe class Htq2Htq3SimdKernels
         fixed (float* pY = yOut)
         {
             bool useAvx2 = Avx2.IsSupported;
+            int workers = 0;
             if (parallelRows && rows >= 128)
+            {
+                long totalBlocks = (long)rows * blocksPerRow;
+                workers = (int)Math.Min(Environment.ProcessorCount, Math.Min(rows / 32, totalBlocks / 4096L));
+            }
+            if (workers > 1)
             {
                 nint qPtr = (nint)pQ2;
                 nint sPtr = (nint)pSc;
                 nint xPtr = (nint)pX;
                 nint yPtr = (nint)pY;
-                int workers = Math.Min(Environment.ProcessorCount, Math.Max(1, rows / 32));
-                int chunk = (rows - 1) / workers + 1;
-                Parallel.For(0, workers, w =>
+                // Align chunks to 16 rows (64 B cache line) and a multiple of 4 (SIMD row tile) so simd == par bit-for-bit.
+                int chunk = (((rows + workers - 1) / workers) + 15) & ~15;
+                int taskCount = (rows + chunk - 1) / chunk;
+                Parallel.For(0, taskCount, w =>
                 {
                     int r0 = w * chunk;
                     int r1 = Math.Min(rows, r0 + chunk);
-                    if (r0 < r1)
-                    {
-                        if (useAvx2)
-                            GemvHtq2Avx2Core((byte*)qPtr, (Half*)sPtr, (float*)xPtr, (float*)yPtr, r0, r1, blocksPerRow);
-                        else
-                            GemvHtq2ScalarCore((byte*)qPtr, (Half*)sPtr, (float*)xPtr, (float*)yPtr, r0, r1, blocksPerRow);
-                    }
+                    if (useAvx2)
+                        GemvHtq2Avx2Core((byte*)qPtr, (Half*)sPtr, (float*)xPtr, (float*)yPtr, r0, r1, blocksPerRow);
+                    else
+                        GemvHtq2ScalarCore((byte*)qPtr, (Half*)sPtr, (float*)xPtr, (float*)yPtr, r0, r1, blocksPerRow);
                 });
             }
             else if (useAvx2)
@@ -338,25 +342,29 @@ public static unsafe class Htq2Htq3SimdKernels
         fixed (float* pY = yOut)
         {
             bool useAvx2 = Avx2.IsSupported;
+            int workers = 0;
             if (parallelRows && rows >= 128)
+            {
+                long totalBlocks = (long)rows * blocksPerRow;
+                workers = (int)Math.Min(Environment.ProcessorCount, Math.Min(rows / 32, totalBlocks / 4096L));
+            }
+            if (workers > 1)
             {
                 nint qPtr = (nint)pQ3;
                 nint sPtr = (nint)pSc;
                 nint xPtr = (nint)pX;
                 nint yPtr = (nint)pY;
-                int workers = Math.Min(Environment.ProcessorCount, Math.Max(1, rows / 32));
-                int chunk = (rows - 1) / workers + 1;
-                Parallel.For(0, workers, w =>
+                // Align chunks to 16 rows (64 B cache line) and a multiple of 4 (SIMD row tile) so simd == par bit-for-bit.
+                int chunk = (((rows + workers - 1) / workers) + 15) & ~15;
+                int taskCount = (rows + chunk - 1) / chunk;
+                Parallel.For(0, taskCount, w =>
                 {
                     int r0 = w * chunk;
                     int r1 = Math.Min(rows, r0 + chunk);
-                    if (r0 < r1)
-                    {
-                        if (useAvx2)
-                            GemvHtq3Avx2Core((byte*)qPtr, (Half*)sPtr, (float*)xPtr, (float*)yPtr, r0, r1, blocksPerRow);
-                        else
-                            GemvHtq3ScalarCore((byte*)qPtr, (Half*)sPtr, (float*)xPtr, (float*)yPtr, r0, r1, blocksPerRow);
-                    }
+                    if (useAvx2)
+                        GemvHtq3Avx2Core((byte*)qPtr, (Half*)sPtr, (float*)xPtr, (float*)yPtr, r0, r1, blocksPerRow);
+                    else
+                        GemvHtq3ScalarCore((byte*)qPtr, (Half*)sPtr, (float*)xPtr, (float*)yPtr, r0, r1, blocksPerRow);
                 });
             }
             else if (useAvx2)
@@ -406,8 +414,12 @@ public static unsafe class Htq2Htq3SimdKernels
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static void GemvHtq2ScalarCore(byte* pQ2, Half* pSc, float* pX, float* pY, int r0, int r1, int blocksPerRow)
     {
-        ReadOnlySpan<float> lut = s_htq2Codebook;
-        float c0 = lut[0], c1 = lut[1], c2 = lut[2], c3 = lut[3];
+        float* lut = stackalloc float[4];
+        lut[0] = s_htq2Codebook[0];
+        lut[1] = s_htq2Codebook[1];
+        lut[2] = s_htq2Codebook[2];
+        lut[3] = s_htq2Codebook[3];
+
         for (int r = r0; r < r1; r++)
         {
             nint scBase = (nint)r * blocksPerRow;
@@ -418,58 +430,183 @@ public static unsafe class Htq2Htq3SimdKernels
                 float sc = (float)pSc[scBase + b];
                 byte* qb = qRow + (nint)b * 16;
                 float* xb = pX + ((nint)b << 6);
-                float bsum = 0f;
+                float s0 = 0f, s1 = 0f, s2 = 0f, s3 = 0f;
                 for (int j = 0; j < 16; j++)
                 {
                     byte pk = qb[j];
                     int xOff = j << 2;
-                    float w0 = (pk & 3) switch { 0 => c0, 1 => c1, 2 => c2, _ => c3 };
-                    float w1 = ((pk >> 2) & 3) switch { 0 => c0, 1 => c1, 2 => c2, _ => c3 };
-                    float w2 = ((pk >> 4) & 3) switch { 0 => c0, 1 => c1, 2 => c2, _ => c3 };
-                    float w3 = (pk >> 6) switch { 0 => c0, 1 => c1, 2 => c2, _ => c3 };
-                    bsum += w0 * xb[xOff] + w1 * xb[xOff + 1] + w2 * xb[xOff + 2] + w3 * xb[xOff + 3];
+                    s0 += lut[pk & 3] * xb[xOff];
+                    s1 += lut[(pk >> 2) & 3] * xb[xOff + 1];
+                    s2 += lut[(pk >> 4) & 3] * xb[xOff + 2];
+                    s3 += lut[pk >> 6] * xb[xOff + 3];
                 }
-                total += sc * bsum;
+                total += sc * ((s0 + s1) + (s2 + s3));
             }
             pY[r] = total;
         }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector256<float> DotHtq2BlockAvx2(
+        byte* qb,
+        float* xb,
+        Vector256<byte> vLutBytes,
+        Vector128<byte> m0c,
+        Vector256<byte> shufLo8,
+        Vector256<byte> shufHi8,
+        Vector256<byte> byteAdd,
+        bool useFma)
+    {
+        Vector128<byte> q = Sse2.LoadVector128(qb);
+        Vector128<byte> p0 = Sse2.And(Sse2.ShiftLeftLogical(q.AsUInt16(), 2).AsByte(), m0c);
+        Vector128<byte> p1 = Sse2.And(q, m0c);
+        Vector128<byte> p2 = Sse2.And(Sse2.ShiftRightLogical(q.AsUInt16(), 2).AsByte(), m0c);
+        Vector128<byte> p3 = Sse2.And(Sse2.ShiftRightLogical(q.AsUInt16(), 4).AsByte(), m0c);
+
+        Vector128<byte> p02Lo = Sse2.UnpackLow(p0, p2);
+        Vector128<byte> p13Lo = Sse2.UnpackLow(p1, p3);
+        Vector128<byte> c0 = Sse2.UnpackLow(p02Lo, p13Lo);
+        Vector128<byte> c1 = Sse2.UnpackHigh(p02Lo, p13Lo);
+        Vector128<byte> p02Hi = Sse2.UnpackHigh(p0, p2);
+        Vector128<byte> p13Hi = Sse2.UnpackHigh(p1, p3);
+        Vector128<byte> c2 = Sse2.UnpackLow(p02Hi, p13Hi);
+        Vector128<byte> c3 = Sse2.UnpackHigh(p02Hi, p13Hi);
+
+        Vector256<byte> v0 = Vector256.Create(c0, c0);
+        Vector256<float> w0 = Avx2.Shuffle(vLutBytes, Avx2.Or(Avx2.Shuffle(v0, shufLo8), byteAdd)).AsSingle();
+        Vector256<float> w1 = Avx2.Shuffle(vLutBytes, Avx2.Or(Avx2.Shuffle(v0, shufHi8), byteAdd)).AsSingle();
+        Vector256<float> acc0 = Avx.Multiply(w0, Avx.LoadVector256(xb));
+        Vector256<float> acc1 = Avx.Multiply(w1, Avx.LoadVector256(xb + 8));
+
+        Vector256<byte> v1 = Vector256.Create(c1, c1);
+        Vector256<float> w2 = Avx2.Shuffle(vLutBytes, Avx2.Or(Avx2.Shuffle(v1, shufLo8), byteAdd)).AsSingle();
+        Vector256<float> w3 = Avx2.Shuffle(vLutBytes, Avx2.Or(Avx2.Shuffle(v1, shufHi8), byteAdd)).AsSingle();
+        if (useFma)
+        {
+            acc0 = Fma.MultiplyAdd(w2, Avx.LoadVector256(xb + 16), acc0);
+            acc1 = Fma.MultiplyAdd(w3, Avx.LoadVector256(xb + 24), acc1);
+        }
+        else
+        {
+            acc0 = Avx.Add(acc0, Avx.Multiply(w2, Avx.LoadVector256(xb + 16)));
+            acc1 = Avx.Add(acc1, Avx.Multiply(w3, Avx.LoadVector256(xb + 24)));
+        }
+
+        Vector256<byte> v2 = Vector256.Create(c2, c2);
+        Vector256<float> w4 = Avx2.Shuffle(vLutBytes, Avx2.Or(Avx2.Shuffle(v2, shufLo8), byteAdd)).AsSingle();
+        Vector256<float> w5 = Avx2.Shuffle(vLutBytes, Avx2.Or(Avx2.Shuffle(v2, shufHi8), byteAdd)).AsSingle();
+        if (useFma)
+        {
+            acc0 = Fma.MultiplyAdd(w4, Avx.LoadVector256(xb + 32), acc0);
+            acc1 = Fma.MultiplyAdd(w5, Avx.LoadVector256(xb + 40), acc1);
+        }
+        else
+        {
+            acc0 = Avx.Add(acc0, Avx.Multiply(w4, Avx.LoadVector256(xb + 32)));
+            acc1 = Avx.Add(acc1, Avx.Multiply(w5, Avx.LoadVector256(xb + 40)));
+        }
+
+        Vector256<byte> v3 = Vector256.Create(c3, c3);
+        Vector256<float> w6 = Avx2.Shuffle(vLutBytes, Avx2.Or(Avx2.Shuffle(v3, shufLo8), byteAdd)).AsSingle();
+        Vector256<float> w7 = Avx2.Shuffle(vLutBytes, Avx2.Or(Avx2.Shuffle(v3, shufHi8), byteAdd)).AsSingle();
+        if (useFma)
+        {
+            acc0 = Fma.MultiplyAdd(w6, Avx.LoadVector256(xb + 48), acc0);
+            acc1 = Fma.MultiplyAdd(w7, Avx.LoadVector256(xb + 56), acc1);
+        }
+        else
+        {
+            acc0 = Avx.Add(acc0, Avx.Multiply(w6, Avx.LoadVector256(xb + 48)));
+            acc1 = Avx.Add(acc1, Avx.Multiply(w7, Avx.LoadVector256(xb + 56)));
+        }
+
+        return Avx.Add(acc0, acc1);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static void GemvHtq2Avx2Core(byte* pQ2, Half* pSc, float* pX, float* pY, int r0, int r1, int blocksPerRow)
     {
         float[] lut = s_htq2Codebook;
-        var vLut = Vector256.Create(lut[0], lut[1], lut[2], lut[3], lut[0], lut[1], lut[2], lut[3]);
-        var vShifts = Vector256.Create(0u, 2u, 4u, 6u, 8u, 10u, 12u, 14u);
-        var vMask = Vector256.Create(3);
+        Vector128<byte> lut128 = Vector128.Create(lut[0], lut[1], lut[2], lut[3]).AsByte();
+        Vector256<byte> vLutBytes = Vector256.Create(lut128, lut128);
+        Vector128<byte> m0c = Vector128.Create((byte)0x0C);
+        Vector256<byte> shufLo8 = Vector256.Create(
+            (byte)0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3,
+            (byte)4, 4, 4, 4, 5, 5, 5, 5, 6, 6, 6, 6, 7, 7, 7, 7);
+        Vector256<byte> shufHi8 = Vector256.Create(
+            (byte)8, 8, 8, 8, 9, 9, 9, 9, 10, 10, 10, 10, 11, 11, 11, 11,
+            (byte)12, 12, 12, 12, 13, 13, 13, 13, 14, 14, 14, 14, 15, 15, 15, 15);
+        Vector256<byte> byteAdd = Vector256.Create(0x03020100).AsByte();
         bool useFma = Fma.IsSupported;
+        nint rowStrideQ = (nint)blocksPerRow * 16;
 
-        for (int r = r0; r < r1; r++)
+        int r = r0;
+        for (; r + 3 < r1; r += 4)
+        {
+            nint sc0 = (nint)r * blocksPerRow;
+            nint sc1 = sc0 + blocksPerRow;
+            nint sc2 = sc1 + blocksPerRow;
+            nint sc3 = sc2 + blocksPerRow;
+            byte* q0 = pQ2 + sc0 * 16;
+            byte* q1 = q0 + rowStrideQ;
+            byte* q2 = q1 + rowStrideQ;
+            byte* q3 = q2 + rowStrideQ;
+
+            Vector256<float> tot0 = Vector256<float>.Zero;
+            Vector256<float> tot1 = Vector256<float>.Zero;
+            Vector256<float> tot2 = Vector256<float>.Zero;
+            Vector256<float> tot3 = Vector256<float>.Zero;
+
+            for (int b = 0; b < blocksPerRow; b++)
+            {
+                float* xb = pX + ((nint)b << 6);
+                nint qbOff = (nint)b * 16;
+
+                Vector256<float> d0 = DotHtq2BlockAvx2(q0 + qbOff, xb, vLutBytes, m0c, shufLo8, shufHi8, byteAdd, useFma);
+                Vector256<float> d1 = DotHtq2BlockAvx2(q1 + qbOff, xb, vLutBytes, m0c, shufLo8, shufHi8, byteAdd, useFma);
+                Vector256<float> d2 = DotHtq2BlockAvx2(q2 + qbOff, xb, vLutBytes, m0c, shufLo8, shufHi8, byteAdd, useFma);
+                Vector256<float> d3 = DotHtq2BlockAvx2(q3 + qbOff, xb, vLutBytes, m0c, shufLo8, shufHi8, byteAdd, useFma);
+
+                Vector256<float> s0 = Vector256.Create((float)pSc[sc0 + b]);
+                Vector256<float> s1 = Vector256.Create((float)pSc[sc1 + b]);
+                Vector256<float> s2 = Vector256.Create((float)pSc[sc2 + b]);
+                Vector256<float> s3 = Vector256.Create((float)pSc[sc3 + b]);
+
+                if (useFma)
+                {
+                    tot0 = Fma.MultiplyAdd(d0, s0, tot0);
+                    tot1 = Fma.MultiplyAdd(d1, s1, tot1);
+                    tot2 = Fma.MultiplyAdd(d2, s2, tot2);
+                    tot3 = Fma.MultiplyAdd(d3, s3, tot3);
+                }
+                else
+                {
+                    tot0 = Avx.Add(tot0, Avx.Multiply(d0, s0));
+                    tot1 = Avx.Add(tot1, Avx.Multiply(d1, s1));
+                    tot2 = Avx.Add(tot2, Avx.Multiply(d2, s2));
+                    tot3 = Avx.Add(tot3, Avx.Multiply(d3, s3));
+                }
+            }
+
+            pY[r] = HorizontalSum(tot0);
+            pY[r + 1] = HorizontalSum(tot1);
+            pY[r + 2] = HorizontalSum(tot2);
+            pY[r + 3] = HorizontalSum(tot3);
+        }
+
+        for (; r < r1; r++)
         {
             nint scBase = (nint)r * blocksPerRow;
             byte* qRow = pQ2 + scBase * 16;
-            float total = 0f;
+            Vector256<float> tot = Vector256<float>.Zero;
             for (int b = 0; b < blocksPerRow; b++)
             {
-                float sc = (float)pSc[scBase + b];
-                byte* qb = qRow + (nint)b * 16;
                 float* xb = pX + ((nint)b << 6);
-                var bacc = Vector256<float>.Zero;
-
-                for (int g = 0; g < 8; g++)
-                {
-                    int pk16 = qb[g * 2] | (qb[g * 2 + 1] << 8);
-                    var idx = Avx2.And(Avx2.ShiftRightLogicalVariable(Vector256.Create(pk16), vShifts), vMask);
-                    var w8 = Avx2.PermuteVar8x32(vLut, idx);
-                    var x8 = Avx.LoadVector256(xb + (g << 3));
-                    bacc = useFma
-                        ? Fma.MultiplyAdd(w8, x8, bacc)
-                        : Avx.Add(bacc, Avx.Multiply(w8, x8));
-                }
-
-                total += sc * HorizontalSum(bacc);
+                Vector256<float> d = DotHtq2BlockAvx2(qRow + (nint)b * 16, xb, vLutBytes, m0c, shufLo8, shufHi8, byteAdd, useFma);
+                Vector256<float> sc = Vector256.Create((float)pSc[scBase + b]);
+                tot = useFma ? Fma.MultiplyAdd(d, sc, tot) : Avx.Add(tot, Avx.Multiply(d, sc));
             }
-            pY[r] = total;
+            pY[r] = HorizontalSum(tot);
         }
     }
 
@@ -502,42 +639,149 @@ public static unsafe class Htq2Htq3SimdKernels
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector256<float> DotHtq3BlockAvx2(
+        byte* qb,
+        float* xb,
+        Vector256<float> vLut,
+        Vector256<uint> vShifts,
+        Vector256<uint> vShifts7,
+        Vector256<int> vMask,
+        bool useFma)
+    {
+        // Direct L1 VPBROADCASTD eliminates GPR->YMM stalls and frees 8 YMM mask registers vs vpshufb.
+        // For g=0..6, [qb+g*3 .. qb+g*3+3] <= qb[21] < 24. For g=7, [qb+20 .. qb+23] stays strictly in-bounds.
+        Vector256<int> i0 = Avx2.And(Avx2.ShiftRightLogicalVariable(Avx2.BroadcastScalarToVector256((int*)(qb + 0)), vShifts), vMask);
+        Vector256<int> i1 = Avx2.And(Avx2.ShiftRightLogicalVariable(Avx2.BroadcastScalarToVector256((int*)(qb + 3)), vShifts), vMask);
+        Vector256<float> acc0 = Avx.Multiply(Avx2.PermuteVar8x32(vLut, i0), Avx.LoadVector256(xb));
+        Vector256<float> acc1 = Avx.Multiply(Avx2.PermuteVar8x32(vLut, i1), Avx.LoadVector256(xb + 8));
+
+        Vector256<int> i2 = Avx2.And(Avx2.ShiftRightLogicalVariable(Avx2.BroadcastScalarToVector256((int*)(qb + 6)), vShifts), vMask);
+        Vector256<int> i3 = Avx2.And(Avx2.ShiftRightLogicalVariable(Avx2.BroadcastScalarToVector256((int*)(qb + 9)), vShifts), vMask);
+        Vector256<float> w2 = Avx2.PermuteVar8x32(vLut, i2);
+        Vector256<float> w3 = Avx2.PermuteVar8x32(vLut, i3);
+        if (useFma)
+        {
+            acc0 = Fma.MultiplyAdd(w2, Avx.LoadVector256(xb + 16), acc0);
+            acc1 = Fma.MultiplyAdd(w3, Avx.LoadVector256(xb + 24), acc1);
+        }
+        else
+        {
+            acc0 = Avx.Add(acc0, Avx.Multiply(w2, Avx.LoadVector256(xb + 16)));
+            acc1 = Avx.Add(acc1, Avx.Multiply(w3, Avx.LoadVector256(xb + 24)));
+        }
+
+        Vector256<int> i4 = Avx2.And(Avx2.ShiftRightLogicalVariable(Avx2.BroadcastScalarToVector256((int*)(qb + 12)), vShifts), vMask);
+        Vector256<int> i5 = Avx2.And(Avx2.ShiftRightLogicalVariable(Avx2.BroadcastScalarToVector256((int*)(qb + 15)), vShifts), vMask);
+        Vector256<float> w4 = Avx2.PermuteVar8x32(vLut, i4);
+        Vector256<float> w5 = Avx2.PermuteVar8x32(vLut, i5);
+        if (useFma)
+        {
+            acc0 = Fma.MultiplyAdd(w4, Avx.LoadVector256(xb + 32), acc0);
+            acc1 = Fma.MultiplyAdd(w5, Avx.LoadVector256(xb + 40), acc1);
+        }
+        else
+        {
+            acc0 = Avx.Add(acc0, Avx.Multiply(w4, Avx.LoadVector256(xb + 32)));
+            acc1 = Avx.Add(acc1, Avx.Multiply(w5, Avx.LoadVector256(xb + 40)));
+        }
+
+        Vector256<int> i6 = Avx2.And(Avx2.ShiftRightLogicalVariable(Avx2.BroadcastScalarToVector256((int*)(qb + 18)), vShifts), vMask);
+        Vector256<int> i7 = Avx2.And(Avx2.ShiftRightLogicalVariable(Avx2.BroadcastScalarToVector256((int*)(qb + 20)), vShifts7), vMask);
+        Vector256<float> w6 = Avx2.PermuteVar8x32(vLut, i6);
+        Vector256<float> w7 = Avx2.PermuteVar8x32(vLut, i7);
+        if (useFma)
+        {
+            acc0 = Fma.MultiplyAdd(w6, Avx.LoadVector256(xb + 48), acc0);
+            acc1 = Fma.MultiplyAdd(w7, Avx.LoadVector256(xb + 56), acc1);
+        }
+        else
+        {
+            acc0 = Avx.Add(acc0, Avx.Multiply(w6, Avx.LoadVector256(xb + 48)));
+            acc1 = Avx.Add(acc1, Avx.Multiply(w7, Avx.LoadVector256(xb + 56)));
+        }
+
+        return Avx.Add(acc0, acc1);
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static void GemvHtq3Avx2Core(byte* pQ3, Half* pSc, float* pX, float* pY, int r0, int r1, int blocksPerRow)
     {
         float[] lut = s_htq3Codebook;
         var vLut = Vector256.Create(lut[0], lut[1], lut[2], lut[3], lut[4], lut[5], lut[6], lut[7]);
         var vShifts = Vector256.Create(0u, 3u, 6u, 9u, 12u, 15u, 18u, 21u);
+        var vShifts7 = Vector256.Create(8u, 11u, 14u, 17u, 20u, 23u, 26u, 29u);
         var vMask = Vector256.Create(7);
         bool useFma = Fma.IsSupported;
+        nint rowStrideQ = (nint)blocksPerRow * 24;
 
-        for (int r = r0; r < r1; r++)
+        int r = r0;
+        for (; r + 3 < r1; r += 4)
+        {
+            nint sc0 = (nint)r * blocksPerRow;
+            nint sc1 = sc0 + blocksPerRow;
+            nint sc2 = sc1 + blocksPerRow;
+            nint sc3 = sc2 + blocksPerRow;
+            byte* q0 = pQ3 + sc0 * 24;
+            byte* q1 = q0 + rowStrideQ;
+            byte* q2 = q1 + rowStrideQ;
+            byte* q3 = q2 + rowStrideQ;
+
+            Vector256<float> tot0 = Vector256<float>.Zero;
+            Vector256<float> tot1 = Vector256<float>.Zero;
+            Vector256<float> tot2 = Vector256<float>.Zero;
+            Vector256<float> tot3 = Vector256<float>.Zero;
+
+            for (int b = 0; b < blocksPerRow; b++)
+            {
+                float* xb = pX + ((nint)b << 6);
+                nint qbOff = (nint)b * 24;
+
+                Vector256<float> d0 = DotHtq3BlockAvx2(q0 + qbOff, xb, vLut, vShifts, vShifts7, vMask, useFma);
+                Vector256<float> d1 = DotHtq3BlockAvx2(q1 + qbOff, xb, vLut, vShifts, vShifts7, vMask, useFma);
+                Vector256<float> d2 = DotHtq3BlockAvx2(q2 + qbOff, xb, vLut, vShifts, vShifts7, vMask, useFma);
+                Vector256<float> d3 = DotHtq3BlockAvx2(q3 + qbOff, xb, vLut, vShifts, vShifts7, vMask, useFma);
+
+                Vector256<float> s0 = Vector256.Create((float)pSc[sc0 + b]);
+                Vector256<float> s1 = Vector256.Create((float)pSc[sc1 + b]);
+                Vector256<float> s2 = Vector256.Create((float)pSc[sc2 + b]);
+                Vector256<float> s3 = Vector256.Create((float)pSc[sc3 + b]);
+
+                if (useFma)
+                {
+                    tot0 = Fma.MultiplyAdd(d0, s0, tot0);
+                    tot1 = Fma.MultiplyAdd(d1, s1, tot1);
+                    tot2 = Fma.MultiplyAdd(d2, s2, tot2);
+                    tot3 = Fma.MultiplyAdd(d3, s3, tot3);
+                }
+                else
+                {
+                    tot0 = Avx.Add(tot0, Avx.Multiply(d0, s0));
+                    tot1 = Avx.Add(tot1, Avx.Multiply(d1, s1));
+                    tot2 = Avx.Add(tot2, Avx.Multiply(d2, s2));
+                    tot3 = Avx.Add(tot3, Avx.Multiply(d3, s3));
+                }
+            }
+
+            pY[r] = HorizontalSum(tot0);
+            pY[r + 1] = HorizontalSum(tot1);
+            pY[r + 2] = HorizontalSum(tot2);
+            pY[r + 3] = HorizontalSum(tot3);
+        }
+
+        for (; r < r1; r++)
         {
             nint scBase = (nint)r * blocksPerRow;
             byte* qRow = pQ3 + scBase * 24;
-            float total = 0f;
+            Vector256<float> tot = Vector256<float>.Zero;
             for (int b = 0; b < blocksPerRow; b++)
             {
-                float sc = (float)pSc[scBase + b];
-                byte* qb = qRow + (nint)b * 24;
                 float* xb = pX + ((nint)b << 6);
-                var bacc = Vector256<float>.Zero;
-
-                for (int g = 0; g < 8; g++)
-                {
-                    int qbOff = g * 3;
-                    int packed24 = qb[qbOff] | (qb[qbOff + 1] << 8) | (qb[qbOff + 2] << 16);
-                    var idx = Avx2.And(Avx2.ShiftRightLogicalVariable(Vector256.Create(packed24), vShifts), vMask);
-                    var w8 = Avx2.PermuteVar8x32(vLut, idx);
-                    var x8 = Avx.LoadVector256(xb + (g << 3));
-                    bacc = useFma
-                        ? Fma.MultiplyAdd(w8, x8, bacc)
-                        : Avx.Add(bacc, Avx.Multiply(w8, x8));
-                }
-
-                total += sc * HorizontalSum(bacc);
+                Vector256<float> d = DotHtq3BlockAvx2(qRow + (nint)b * 24, xb, vLut, vShifts, vShifts7, vMask, useFma);
+                Vector256<float> sc = Vector256.Create((float)pSc[scBase + b]);
+                tot = useFma ? Fma.MultiplyAdd(d, sc, tot) : Avx.Add(tot, Avx.Multiply(d, sc));
             }
-            pY[r] = total;
+            pY[r] = HorizontalSum(tot);
         }
     }
 
