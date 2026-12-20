@@ -10,8 +10,8 @@
     
     <!-- Package Metadata -->
     <PackageId>Glacier.Quant</PackageId>
-    <Version>1.6.1</Version>
-    <PackageReleaseNotes>v1.6.1: Accelerated QuantizedGemmInt8 with AVX-512 VNNI-INT8 (AvxVnniInt8.V512), AVX-VNNI (AvxVnni), ARM64 DotProduct (Dp / AdvSimd.Arm64), hoisted per-channel multipliers, and AVX2 vectorized requantization (MatMulRequantizeInt8 33.51x faster: 429.280 us to 12.811 us at 0 B allocated).</PackageReleaseNotes>
+    <Version>1.6.2</Version>
+    <PackageReleaseNotes>v1.6.2: Added Htq2Htq3SimdKernels for Hadamard-rotated Gaussian 2-bit (HTQ2, 2.25 BPW) and 3-bit (HTQ3, 3.25 BPW) SOA bit-packing and AVX2/scalar GEMV matching Glacier.Strix htq2_format.h, with strong validation, overlap guards, overflow-safe parallel row chunking, and CsCheck property tests.</PackageReleaseNotes>
     <Authors>Ian Cowley</Authors>
     <Company>Glacier Software</Company>
     <Product>Glacier .NET 10 Ecosystem</Product>
