@@ -10,8 +10,8 @@
     
     <!-- Package Metadata -->
     <PackageId>Glacier.Quant</PackageId>
-    <Version>1.6.2</Version>
-    <PackageReleaseNotes>v1.6.2: Added Htq2Htq3SimdKernels for Hadamard-rotated Gaussian 2-bit (HTQ2, 2.25 BPW) and 3-bit (HTQ3, 3.25 BPW) SOA bit-packing and AVX2/scalar GEMV matching Glacier.Strix htq2_format.h, with strong validation, overlap guards, overflow-safe parallel row chunking, and CsCheck property tests.</PackageReleaseNotes>
+    <Version>1.6.3</Version>
+    <PackageReleaseNotes>v1.6.3: Replaced branchy switch tables in GemvHtq2ScalarCore with branchless 4-float stack LUT + 4-way unroll; rewrote GemvHtq2Avx2Core with in-lane vpshufb codebook lookup and GemvHtq3Avx2Core with direct L1 VPBROADCASTD broadcast, 4-row register tiling with low YMM pressure, dual FMA accumulators, deferred row HorizontalSum, and 16-row cache-line-aligned parallel chunking.</PackageReleaseNotes>
     <Authors>Ian Cowley</Authors>
     <Company>Glacier Software</Company>
     <Product>Glacier .NET 10 Ecosystem</Product>
