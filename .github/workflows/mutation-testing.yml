@@ -1,0 +1,75 @@
+name: Mutation Testing (Stryker.NET)
+
+on:
+  pull_request:
+    branches: [main, master]
+    paths:
+      - 'src/**'
+      - 'tests/**'
+      - 'Directory.Packages.props'
+      - 'stryker-config.json'
+      - '.github/workflows/mutation-testing.yml'
+  schedule:
+    - cron: '59 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  stryker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: 1
+      DOTNET_NOLOGO: 1
+      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+      EVENT_NAME: ${{ github.event_name }}
+      BASE_REF: ${{ github.base_ref }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Install Stryker.NET
+        run: dotnet tool install --tool-path .tools dotnet-stryker --version 5.2.0
+
+      - name: Setup NuGet sources
+        env:
+          GITHUB_OWNER: ${{ github.repository_owner }}
+          GITHUB_PACKAGES_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          dotnet nuget add source --name "github-packages" --username "$GITHUB_OWNER" --password "$GITHUB_PACKAGES_TOKEN" --store-password-in-clear-text "https://nuget.pkg.github.com/$GITHUB_OWNER/index.json" || true
+
+      - name: Run Stryker.NET (Differential on PR, Full Tier-0 on Config/Nightly)
+        working-directory: tests/Glacier.Quant.Tests
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$BASE_REF" ]; then
+            git check-ref-format --branch "$BASE_REF"
+            CHANGED="$(git diff --name-only "origin/$BASE_REF...HEAD" --)"
+            if printf '%s\n' "$CHANGED" | grep -Eq '^(stryker-config\.json|\.github/workflows/mutation-testing\.yml|Directory\.Packages\.props)$'; then
+              echo "Mutation config, workflow, or package props changed; running full Tier-0 suite."
+              ../../.tools/dotnet-stryker --config-file ../../stryker-config.json --output ../../StrykerOutput --skip-version-check
+            else
+              echo "Running differential mutation testing against origin/$BASE_REF."
+              ../../.tools/dotnet-stryker --config-file ../../stryker-config.json --output ../../StrykerOutput --since:"origin/$BASE_REF" --skip-version-check
+            fi
+          else
+            echo "Running full Tier-0 mutation testing suite."
+            ../../.tools/dotnet-stryker --config-file ../../stryker-config.json --output ../../StrykerOutput --skip-version-check
+          fi
+
+      - name: Upload Stryker Reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stryker-reports-Glacier.Quant
+          path: StrykerOutput/
+          if-no-files-found: ignore

@@ -23,3 +23,10 @@ appsettings*.json
 *.db-shm
 *.db-wal
 !.env.example
+
+# Fuzzing & mutation testing local outputs
+fuzz-out/
+fuzz-corpus/
+fuzz-artifacts/
+.tools/
+StrykerOutput/
