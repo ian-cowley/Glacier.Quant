@@ -1071,54 +1071,6 @@ public static class SimdQuantizer
                     }
                 }
             }
-            else if (AdvSimd.IsSupported)
-            {
-                var vLowMask = Vector128.Create((byte)0x0F);
-
-                for (int b = 0; b < src.Length; b++)
-                {
-                    BlockQ4_K* sbSrc = pSrc + b;
-                    float* sbDst = pDst + (b * BlockQ4_K.BlockSize);
-
-                    float d = (float)sbSrc->D;
-                    float dmin = (float)sbSrc->DMin;
-
-                    int isIdx = 0;
-                    for (int g = 0; g < 256; g += 64)
-                    {
-                        GetScaleMinK4(isIdx, sbSrc->Scales, out byte sc0, out byte m0);
-                        GetScaleMinK4(isIdx + 1, sbSrc->Scales, out byte sc1, out byte m1);
-
-                        var vd0 = Vector128.Create(d * sc0);
-                        var vdm0 = Vector128.Create(dmin * m0);
-                        var vd1 = Vector128.Create(d * sc1);
-                        var vdm1 = Vector128.Create(dmin * m1);
-
-                        for (int half = 0; half < 32; half += 16)
-                        {
-                            var packed = Vector128.Load(sbSrc->Quants + (g >> 1) + half);
-                            var vLo = AdvSimd.And(packed, vLowMask);
-                            var vHi = AdvSimd.ShiftRightLogical(packed, 4);
-
-                            var lo0 = AdvSimd.ZeroExtendWideningLower(vLo.GetLower());
-                            var lo1 = AdvSimd.ZeroExtendWideningUpper(vLo);
-                            AdvSimd.Subtract(AdvSimd.Multiply(AdvSimd.ConvertToSingle(AdvSimd.ZeroExtendWideningLower(lo0.GetLower())), vd0), vdm0).Store(sbDst + g + half);
-                            AdvSimd.Subtract(AdvSimd.Multiply(AdvSimd.ConvertToSingle(AdvSimd.ZeroExtendWideningUpper(lo0)), vd0), vdm0).Store(sbDst + g + half + 4);
-                            AdvSimd.Subtract(AdvSimd.Multiply(AdvSimd.ConvertToSingle(AdvSimd.ZeroExtendWideningLower(lo1.GetLower())), vd0), vdm0).Store(sbDst + g + half + 8);
-                            AdvSimd.Subtract(AdvSimd.Multiply(AdvSimd.ConvertToSingle(AdvSimd.ZeroExtendWideningUpper(lo1)), vd0), vdm0).Store(sbDst + g + half + 12);
-
-                            var hi0 = AdvSimd.ZeroExtendWideningLower(vHi.GetLower());
-                            var hi1 = AdvSimd.ZeroExtendWideningUpper(vHi);
-                            AdvSimd.Subtract(AdvSimd.Multiply(AdvSimd.ConvertToSingle(AdvSimd.ZeroExtendWideningLower(hi0.GetLower())), vd1), vdm1).Store(sbDst + g + 32 + half);
-                            AdvSimd.Subtract(AdvSimd.Multiply(AdvSimd.ConvertToSingle(AdvSimd.ZeroExtendWideningUpper(hi0)), vd1), vdm1).Store(sbDst + g + 32 + half + 4);
-                            AdvSimd.Subtract(AdvSimd.Multiply(AdvSimd.ConvertToSingle(AdvSimd.ZeroExtendWideningLower(hi1.GetLower())), vd1), vdm1).Store(sbDst + g + 32 + half + 8);
-                            AdvSimd.Subtract(AdvSimd.Multiply(AdvSimd.ConvertToSingle(AdvSimd.ZeroExtendWideningUpper(hi1)), vd1), vdm1).Store(sbDst + g + 32 + half + 12);
-                        }
-
-                        isIdx += 2;
-                    }
-                }
-            }
             else
             {
                 DequantizeRowQ4_KScalarCore(pSrc, pDst, src.Length);
