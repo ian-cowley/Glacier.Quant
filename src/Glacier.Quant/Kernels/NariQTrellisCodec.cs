@@ -4,6 +4,7 @@ using System;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 
 /// <summary>
@@ -342,6 +343,26 @@ public static unsafe class NariQTrellisCodec
                     pY[r] += Vector256.Sum(acc) * scale;
                 }
             }
+            else if (AdvSimd.Arm64.IsSupported)
+            {
+                var vx0 = Vector128.Load(pX);
+                var vx1 = Vector128.Load(pX + 4);
+                var vx2 = Vector128.Load(pX + 8);
+                var vx3 = Vector128.Load(pX + 12);
+                for (int r = 0; r < TileDim; r++)
+                {
+                    var q128 = Vector128.Load(qTile + (r << 4));
+                    var qLo16 = AdvSimd.SignExtendWideningLower(q128.GetLower());
+                    var qHi16 = AdvSimd.SignExtendWideningUpper(q128);
+                    var wf0 = AdvSimd.ConvertToSingle(AdvSimd.SignExtendWideningLower(qLo16.GetLower()));
+                    var wf1 = AdvSimd.ConvertToSingle(AdvSimd.SignExtendWideningUpper(qLo16));
+                    var wf2 = AdvSimd.ConvertToSingle(AdvSimd.SignExtendWideningLower(qHi16.GetLower()));
+                    var wf3 = AdvSimd.ConvertToSingle(AdvSimd.SignExtendWideningUpper(qHi16));
+                    var acc0 = AdvSimd.FusedMultiplyAdd(AdvSimd.Multiply(wf0, vx0), wf2, vx2);
+                    var acc1 = AdvSimd.FusedMultiplyAdd(AdvSimd.Multiply(wf1, vx1), wf3, vx3);
+                    pY[r] += HorizontalSumAdvSimd(AdvSimd.Add(acc0, acc1)) * scale;
+                }
+            }
             else
             {
                 for (int r = 0; r < TileDim; r++)
@@ -490,6 +511,19 @@ public static unsafe class NariQTrellisCodec
                 : Avx.Add(Avx.Multiply(wf0, vx0), Avx.Multiply(wf1, vx1));
             return Vector256.Sum(acc);
         }
+        if (AdvSimd.Arm64.IsSupported)
+        {
+            var q128 = Vector128.Load(row16);
+            var qLo16 = AdvSimd.SignExtendWideningLower(q128.GetLower());
+            var qHi16 = AdvSimd.SignExtendWideningUpper(q128);
+            var wf0 = AdvSimd.ConvertToSingle(AdvSimd.SignExtendWideningLower(qLo16.GetLower()));
+            var wf1 = AdvSimd.ConvertToSingle(AdvSimd.SignExtendWideningUpper(qLo16));
+            var wf2 = AdvSimd.ConvertToSingle(AdvSimd.SignExtendWideningLower(qHi16.GetLower()));
+            var wf3 = AdvSimd.ConvertToSingle(AdvSimd.SignExtendWideningUpper(qHi16));
+            var acc0 = AdvSimd.FusedMultiplyAdd(AdvSimd.Multiply(wf0, Vector128.Load(x16)), wf2, Vector128.Load(x16 + 8));
+            var acc1 = AdvSimd.FusedMultiplyAdd(AdvSimd.Multiply(wf1, Vector128.Load(x16 + 4)), wf3, Vector128.Load(x16 + 12));
+            return HorizontalSumAdvSimd(AdvSimd.Add(acc0, acc1));
+        }
 
         float sum = 0f;
         for (int c = 0; c < TileDim; c++) sum += row16[c] * x16[c];
@@ -518,10 +552,31 @@ public static unsafe class NariQTrellisCodec
                 Vector256.Store(Avx.Multiply(f, vScale), dst + i);
             }
         }
+        else if (AdvSimd.IsSupported)
+        {
+            var vScale = Vector128.Create(scale);
+            for (int i = 0; i < TileElements; i += 16)
+            {
+                var q128 = Vector128.Load(qTile + i);
+                var qLo16 = AdvSimd.SignExtendWideningLower(q128.GetLower());
+                var qHi16 = AdvSimd.SignExtendWideningUpper(q128);
+                AdvSimd.Multiply(AdvSimd.ConvertToSingle(AdvSimd.SignExtendWideningLower(qLo16.GetLower())), vScale).Store(dst + i);
+                AdvSimd.Multiply(AdvSimd.ConvertToSingle(AdvSimd.SignExtendWideningUpper(qLo16)), vScale).Store(dst + i + 4);
+                AdvSimd.Multiply(AdvSimd.ConvertToSingle(AdvSimd.SignExtendWideningLower(qHi16.GetLower())), vScale).Store(dst + i + 8);
+                AdvSimd.Multiply(AdvSimd.ConvertToSingle(AdvSimd.SignExtendWideningUpper(qHi16)), vScale).Store(dst + i + 12);
+            }
+        }
         else
         {
             for (int i = 0; i < TileElements; i++)
                 dst[i] = qTile[i] * scale;
         }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static float HorizontalSumAdvSimd(Vector128<float> v)
+    {
+        var p = AdvSimd.Arm64.AddPairwise(v, v);
+        return AdvSimd.Arm64.AddPairwiseScalar(p.GetLower()).ToScalar();
     }
 }

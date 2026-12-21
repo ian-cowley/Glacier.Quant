@@ -4,6 +4,7 @@ using System;
 using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 
 /// <summary>
@@ -67,6 +68,10 @@ public static unsafe class HadamardTransform
             else if (Avx2.IsSupported && blockLen >= 16)
             {
                 FwhtSylvesterAllBlocksAvx2(pData, data.Length, blockLen, scale);
+            }
+            else if (AdvSimd.Arm64.IsSupported && blockLen >= 16)
+            {
+                FwhtSylvesterAllBlocksAdvSimd(pData, data.Length, blockLen, scale);
             }
             else
             {
@@ -464,6 +469,126 @@ public static unsafe class HadamardTransform
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<float> Fwht4InRegAdvSimd(
+        Vector128<float> v,
+        Vector128<uint> sign1,
+        Vector128<uint> sign2,
+        Vector128<byte> rev1Perm)
+    {
+        v = AdvSimd.Add(AdvSimd.Xor(v.AsUInt32(), sign1).AsSingle(), AdvSimd.Arm64.VectorTableLookup(v.AsByte(), rev1Perm).AsSingle());
+        var swapped = AdvSimd.ExtractVector128(v.AsByte(), v.AsByte(), 8).AsSingle();
+        return AdvSimd.Add(AdvSimd.Xor(v.AsUInt32(), sign2).AsSingle(), swapped);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static void FwhtSylvesterAllBlocksAdvSimd(float* pData, int totalLen, int blockLen, float scale)
+    {
+        var sign1 = Vector128.Create(0x00000000u, 0x80000000u, 0x00000000u, 0x80000000u);
+        var sign2 = Vector128.Create(0x00000000u, 0x00000000u, 0x80000000u, 0x80000000u);
+        var rev1Perm = Vector128.Create((byte)4, 5, 6, 7, 0, 1, 2, 3, 12, 13, 14, 15, 8, 9, 10, 11);
+        var vScale = Vector128.Create(scale);
+
+        for (int offset = 0; offset < totalLen; offset += blockLen)
+        {
+            float* u = pData + offset;
+            bool scaleAt16 = blockLen == 16;
+
+            // Fused in-register stages h = 1, 2, 4, 8 across 16-float chunks
+            for (int i = 0; i < blockLen; i += 16)
+            {
+                var v0 = Fwht4InRegAdvSimd(Vector128.Load(u + i), sign1, sign2, rev1Perm);
+                var v1 = Fwht4InRegAdvSimd(Vector128.Load(u + i + 4), sign1, sign2, rev1Perm);
+                var v2 = Fwht4InRegAdvSimd(Vector128.Load(u + i + 8), sign1, sign2, rev1Perm);
+                var v3 = Fwht4InRegAdvSimd(Vector128.Load(u + i + 12), sign1, sign2, rev1Perm);
+
+                // h = 4
+                var a0 = AdvSimd.Add(v0, v1);
+                var a1 = AdvSimd.Subtract(v0, v1);
+                var a2 = AdvSimd.Add(v2, v3);
+                var a3 = AdvSimd.Subtract(v2, v3);
+
+                // h = 8
+                var b0 = AdvSimd.Add(a0, a2);
+                var b1 = AdvSimd.Add(a1, a3);
+                var b2 = AdvSimd.Subtract(a0, a2);
+                var b3 = AdvSimd.Subtract(a1, a3);
+
+                if (scaleAt16)
+                {
+                    AdvSimd.Multiply(b0, vScale).Store(u + i);
+                    AdvSimd.Multiply(b1, vScale).Store(u + i + 4);
+                    AdvSimd.Multiply(b2, vScale).Store(u + i + 8);
+                    AdvSimd.Multiply(b3, vScale).Store(u + i + 12);
+                }
+                else
+                {
+                    b0.Store(u + i);
+                    b1.Store(u + i + 4);
+                    b2.Store(u + i + 8);
+                    b3.Store(u + i + 12);
+                }
+            }
+
+            if (scaleAt16) continue;
+
+            // Outer radix-4 stages (h, 2h) starting at h = 16
+            int h = 16;
+            while ((h << 2) <= blockLen)
+            {
+                int step4 = h << 2;
+                bool isFinal = step4 == blockLen;
+                for (int i = 0; i < blockLen; i += step4)
+                {
+                    for (int j = i; j < i + h; j += 4)
+                    {
+                        var x0 = Vector128.Load(u + j);
+                        var x1 = Vector128.Load(u + j + h);
+                        var x2 = Vector128.Load(u + j + (h << 1));
+                        var x3 = Vector128.Load(u + j + h * 3);
+
+                        var t0 = AdvSimd.Add(x0, x1);
+                        var t1 = AdvSimd.Subtract(x0, x1);
+                        var t2 = AdvSimd.Add(x2, x3);
+                        var t3 = AdvSimd.Subtract(x2, x3);
+
+                        var o0 = AdvSimd.Add(t0, t2);
+                        var o1 = AdvSimd.Add(t1, t3);
+                        var o2 = AdvSimd.Subtract(t0, t2);
+                        var o3 = AdvSimd.Subtract(t1, t3);
+
+                        if (isFinal)
+                        {
+                            AdvSimd.Multiply(o0, vScale).Store(u + j);
+                            AdvSimd.Multiply(o1, vScale).Store(u + j + h);
+                            AdvSimd.Multiply(o2, vScale).Store(u + j + (h << 1));
+                            AdvSimd.Multiply(o3, vScale).Store(u + j + h * 3);
+                        }
+                        else
+                        {
+                            o0.Store(u + j);
+                            o1.Store(u + j + h);
+                            o2.Store(u + j + (h << 1));
+                            o3.Store(u + j + h * 3);
+                        }
+                    }
+                }
+                h = step4;
+            }
+
+            if (h < blockLen)
+            {
+                for (int j = 0; j < h; j += 4)
+                {
+                    var a = Vector128.Load(u + j);
+                    var b = Vector128.Load(u + j + h);
+                    AdvSimd.Multiply(AdvSimd.Add(a, b), vScale).Store(u + j);
+                    AdvSimd.Multiply(AdvSimd.Subtract(a, b), vScale).Store(u + j + h);
+                }
+            }
+        }
+    }
+
     // =========================================================================
     // 2. PALEY TYPE-I HADAMARD TRANSFORM (m in {12, 20, 68}, H * H^T = I)
     // =========================================================================
@@ -693,6 +818,60 @@ public static unsafe class HadamardTransform
                 return;
             }
 
+            if (AdvSimd.IsSupported && run >= 4)
+            {
+                var vScale = Vector128.Create(scale);
+                int j = 0;
+                for (; j <= run - 4; j += 4)
+                {
+                    int a = 0;
+                    for (; a <= m - 4; a += 4)
+                    {
+                        var acc0 = Vector128<float>.Zero;
+                        var acc1 = Vector128<float>.Zero;
+                        var acc2 = Vector128<float>.Zero;
+                        var acc3 = Vector128<float>.Zero;
+
+                        for (int b = 0; b < m; b++)
+                        {
+                            var vx = Vector128.Load(pIn + b * run + j);
+                            int s0 = transpose ? h[b * m + a] : h[a * m + b];
+                            int s1 = transpose ? h[b * m + (a + 1)] : h[(a + 1) * m + b];
+                            int s2 = transpose ? h[b * m + (a + 2)] : h[(a + 2) * m + b];
+                            int s3 = transpose ? h[b * m + (a + 3)] : h[(a + 3) * m + b];
+
+                            acc0 = s0 > 0 ? AdvSimd.Add(acc0, vx) : AdvSimd.Subtract(acc0, vx);
+                            acc1 = s1 > 0 ? AdvSimd.Add(acc1, vx) : AdvSimd.Subtract(acc1, vx);
+                            acc2 = s2 > 0 ? AdvSimd.Add(acc2, vx) : AdvSimd.Subtract(acc2, vx);
+                            acc3 = s3 > 0 ? AdvSimd.Add(acc3, vx) : AdvSimd.Subtract(acc3, vx);
+                        }
+
+                        AdvSimd.Multiply(acc0, vScale).Store(pOut + a * run + j);
+                        AdvSimd.Multiply(acc1, vScale).Store(pOut + (a + 1) * run + j);
+                        AdvSimd.Multiply(acc2, vScale).Store(pOut + (a + 2) * run + j);
+                        AdvSimd.Multiply(acc3, vScale).Store(pOut + (a + 3) * run + j);
+                    }
+
+                    for (; a < m; a++)
+                    {
+                        var acc = Vector128<float>.Zero;
+                        for (int b = 0; b < m; b++)
+                        {
+                            var vx = Vector128.Load(pIn + b * run + j);
+                            int s = transpose ? h[b * m + a] : h[a * m + b];
+                            acc = s > 0 ? AdvSimd.Add(acc, vx) : AdvSimd.Subtract(acc, vx);
+                        }
+                        AdvSimd.Multiply(acc, vScale).Store(pOut + a * run + j);
+                    }
+                }
+
+                if (j < run)
+                {
+                    CrossPaleyScalarTail(pIn, pOut, h, m, run, j, transpose, scale);
+                }
+                return;
+            }
+
             CrossPaleyScalarTail(pIn, pOut, h, m, run, 0, transpose, scale);
         }
     }
@@ -745,6 +924,15 @@ public static unsafe class HadamardTransform
                     acc = Avx.Add(acc, Avx.Multiply(Vector256.Load(a + i), Vector256.Load(b + i)));
             }
             return Vector256.Sum(acc);
+        }
+        if (AdvSimd.Arm64.IsSupported)
+        {
+            var acc = Vector128<float>.Zero;
+            for (; i <= stride - 4; i += 4)
+                acc = AdvSimd.FusedMultiplyAdd(acc, Vector128.Load(a + i), Vector128.Load(b + i));
+            float res = AdvSimd.Arm64.AddPairwiseScalar(AdvSimd.Arm64.AddPairwise(acc, acc).GetLower()).ToScalar();
+            for (; i < stride; i++) res += a[i] * b[i];
+            return res;
         }
 
         float sum = 0f;
@@ -850,6 +1038,11 @@ public static unsafe class HadamardTransform
         {
             for (; i <= length - 8; i += 8)
                 Vector256.Store(Avx.Multiply(Vector256.Load(dst + i), Vector256.Load(src + i)), dst + i);
+        }
+        else if (AdvSimd.IsSupported && length >= 4)
+        {
+            for (; i <= length - 4; i += 4)
+                AdvSimd.Multiply(Vector128.Load(dst + i), Vector128.Load(src + i)).Store(dst + i);
         }
         for (; i < length; i++)
             dst[i] *= src[i];

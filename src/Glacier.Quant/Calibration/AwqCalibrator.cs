@@ -5,6 +5,7 @@ using System.Buffers;
 using System.Numerics.Tensors;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 using System.Threading.Tasks;
 
@@ -401,6 +402,55 @@ public static unsafe class AwqCalibrator
 
                 var q3 = Vector256.Min(Vector256.Max(Avx.RoundToNearestInteger(Vector256.Multiply(v3, vInvScale)), vMinQ), vMaxQ);
                 Vector256.Multiply(q3, vScale).Store(d + 24);
+            }
+        }
+        else if (AdvSimd.Arm64.IsSupported)
+        {
+            var vMinQ = Vector128.Create(minQ);
+            var vMaxQ = Vector128.Create(maxQ);
+            for (; b + blockSize <= cols; b += blockSize)
+            {
+                float* s = srcRow + b;
+                float* d = dstRow + b;
+                var v0 = Vector128.Load(s);
+                var v1 = Vector128.Load(s + 4);
+                var v2 = Vector128.Load(s + 8);
+                var v3 = Vector128.Load(s + 12);
+                var v4 = Vector128.Load(s + 16);
+                var v5 = Vector128.Load(s + 20);
+                var v6 = Vector128.Load(s + 24);
+                var v7 = Vector128.Load(s + 28);
+
+                var m0 = AdvSimd.Max(AdvSimd.Max(AdvSimd.Abs(v0), AdvSimd.Abs(v1)), AdvSimd.Max(AdvSimd.Abs(v2), AdvSimd.Abs(v3)));
+                var m1 = AdvSimd.Max(AdvSimd.Max(AdvSimd.Abs(v4), AdvSimd.Abs(v5)), AdvSimd.Max(AdvSimd.Abs(v6), AdvSimd.Abs(v7)));
+                float amax = AdvSimd.Arm64.MaxAcross(AdvSimd.Max(m0, m1)).ToScalar();
+
+                if (amax <= 1e-12f)
+                {
+                    Vector128<float>.Zero.Store(d);
+                    Vector128<float>.Zero.Store(d + 4);
+                    Vector128<float>.Zero.Store(d + 8);
+                    Vector128<float>.Zero.Store(d + 12);
+                    Vector128<float>.Zero.Store(d + 16);
+                    Vector128<float>.Zero.Store(d + 20);
+                    Vector128<float>.Zero.Store(d + 24);
+                    Vector128<float>.Zero.Store(d + 28);
+                    continue;
+                }
+
+                float scale = amax / maxQ;
+                float invScale = maxQ / amax;
+                var vScale = Vector128.Create(scale);
+                var vInvScale = Vector128.Create(invScale);
+
+                AdvSimd.Multiply(AdvSimd.Min(AdvSimd.Max(AdvSimd.RoundToNearest(AdvSimd.Multiply(v0, vInvScale)), vMinQ), vMaxQ), vScale).Store(d);
+                AdvSimd.Multiply(AdvSimd.Min(AdvSimd.Max(AdvSimd.RoundToNearest(AdvSimd.Multiply(v1, vInvScale)), vMinQ), vMaxQ), vScale).Store(d + 4);
+                AdvSimd.Multiply(AdvSimd.Min(AdvSimd.Max(AdvSimd.RoundToNearest(AdvSimd.Multiply(v2, vInvScale)), vMinQ), vMaxQ), vScale).Store(d + 8);
+                AdvSimd.Multiply(AdvSimd.Min(AdvSimd.Max(AdvSimd.RoundToNearest(AdvSimd.Multiply(v3, vInvScale)), vMinQ), vMaxQ), vScale).Store(d + 12);
+                AdvSimd.Multiply(AdvSimd.Min(AdvSimd.Max(AdvSimd.RoundToNearest(AdvSimd.Multiply(v4, vInvScale)), vMinQ), vMaxQ), vScale).Store(d + 16);
+                AdvSimd.Multiply(AdvSimd.Min(AdvSimd.Max(AdvSimd.RoundToNearest(AdvSimd.Multiply(v5, vInvScale)), vMinQ), vMaxQ), vScale).Store(d + 20);
+                AdvSimd.Multiply(AdvSimd.Min(AdvSimd.Max(AdvSimd.RoundToNearest(AdvSimd.Multiply(v6, vInvScale)), vMinQ), vMaxQ), vScale).Store(d + 24);
+                AdvSimd.Multiply(AdvSimd.Min(AdvSimd.Max(AdvSimd.RoundToNearest(AdvSimd.Multiply(v7, vInvScale)), vMinQ), vMaxQ), vScale).Store(d + 28);
             }
         }
 
@@ -861,6 +911,65 @@ public static unsafe class AwqCalibrator
             return;
         }
 
+        if (AdvSimd.Arm64.IsSupported)
+        {
+            for (; t + 4 <= m; t += 4)
+            {
+                float* a0 = pA + (long)t * k;
+                float* a1 = a0 + k;
+                float* a2 = a1 + k;
+                float* a3 = a2 + k;
+
+                var acc0 = Vector128<float>.Zero;
+                var acc1 = Vector128<float>.Zero;
+                var acc2 = Vector128<float>.Zero;
+                var acc3 = Vector128<float>.Zero;
+
+                int c = 0;
+                for (; c + 4 <= k; c += 4)
+                {
+                    var vb = Vector128.Load(bRow + c);
+                    acc0 = AdvSimd.FusedMultiplyAdd(acc0, Vector128.Load(a0 + c), vb);
+                    acc1 = AdvSimd.FusedMultiplyAdd(acc1, Vector128.Load(a1 + c), vb);
+                    acc2 = AdvSimd.FusedMultiplyAdd(acc2, Vector128.Load(a2 + c), vb);
+                    acc3 = AdvSimd.FusedMultiplyAdd(acc3, Vector128.Load(a3 + c), vb);
+                }
+
+                float s0 = HorizontalSumAdvSimd(acc0);
+                float s1 = HorizontalSumAdvSimd(acc1);
+                float s2 = HorizontalSumAdvSimd(acc2);
+                float s3 = HorizontalSumAdvSimd(acc3);
+
+                for (; c < k; c++)
+                {
+                    float bv = bRow[c];
+                    s0 += a0[c] * bv;
+                    s1 += a1[c] * bv;
+                    s2 += a2[c] * bv;
+                    s3 += a3[c] * bv;
+                }
+
+                pC[(long)t * n + r] = s0;
+                pC[(long)(t + 1) * n + r] = s1;
+                pC[(long)(t + 2) * n + r] = s2;
+                pC[(long)(t + 3) * n + r] = s3;
+            }
+
+            for (; t < m; t++)
+            {
+                float* a0 = pA + (long)t * k;
+                var acc = Vector128<float>.Zero;
+                int c = 0;
+                for (; c + 4 <= k; c += 4)
+                    acc = AdvSimd.FusedMultiplyAdd(acc, Vector128.Load(a0 + c), Vector128.Load(bRow + c));
+                float sum = HorizontalSumAdvSimd(acc);
+                for (; c < k; c++)
+                    sum += a0[c] * bRow[c];
+                pC[(long)t * n + r] = sum;
+            }
+            return;
+        }
+
         for (; t < m; t++)
         {
             float* a0 = pA + (long)t * k;
@@ -913,6 +1022,19 @@ public static unsafe class AwqCalibrator
                 }
                 sum += Vector256.Sum(vSum);
             }
+            else if (AdvSimd.Arm64.IsSupported && len >= 4)
+            {
+                var vSum = Vector128<double>.Zero;
+                for (; i + 4 <= len; i += 4)
+                {
+                    var diff = AdvSimd.Subtract(Vector128.Load(pA + i), Vector128.Load(pB + i));
+                    var dLo = AdvSimd.Arm64.ConvertToDouble(diff.GetLower());
+                    var dHi = AdvSimd.Arm64.ConvertToDoubleUpper(diff);
+                    vSum = AdvSimd.Arm64.FusedMultiplyAdd(vSum, dLo, dLo);
+                    vSum = AdvSimd.Arm64.FusedMultiplyAdd(vSum, dHi, dHi);
+                }
+                sum += AdvSimd.Arm64.AddPairwiseScalar(vSum).ToScalar();
+            }
 
             for (; i < len; i++)
             {
@@ -938,6 +1060,13 @@ public static unsafe class AwqCalibrator
         v4 = Vector128.Max(v4, Sse.Shuffle(v4, v4, 0x4E));
         v4 = Vector128.Max(v4, Sse.Shuffle(v4, v4, 0xB1));
         return v4.ToScalar();
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static float HorizontalSumAdvSimd(Vector128<float> v)
+    {
+        var p = AdvSimd.Arm64.AddPairwise(v, v);
+        return AdvSimd.Arm64.AddPairwiseScalar(p.GetLower()).ToScalar();
     }
 
     private static void EnsureAllFinite(ReadOnlySpan<float> values, string paramName)
