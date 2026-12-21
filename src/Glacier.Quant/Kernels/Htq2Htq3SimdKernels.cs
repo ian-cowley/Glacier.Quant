@@ -9,7 +9,7 @@ using System.Threading.Tasks;
 
 /// <summary>
 /// High-throughput SIMD-accelerated Hadamard-rotated Gaussian 2-bit (HTQ2, 2.25 BPW) and
-/// 3-bit (HTQ3, 3.25 BPW) SOA GEMV and bit-packing kernels matching <c>Glacier.Strix/include/strix/htq2_format.h</c>.
+/// 3-bit (HTQ3, 3.25 BPW) SOA GEMV and bit-packing kernels matching <c>Glacier.Engine/include/strix/htq2_format.h</c>.
 /// Channel equilibration (<c>invS</c>) and orthonormal WHT64 rotation are applied once per token on <c>x</c>.
 /// </summary>
 public static unsafe class Htq2Htq3SimdKernels
