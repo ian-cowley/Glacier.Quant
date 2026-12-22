@@ -12,7 +12,10 @@ public enum QuantType : byte
     FP8_E4M3 = 4,
     FP8_E5M2 = 5,
     Binary1Bit = 6,
-    LittleBit2 = 7
+    LittleBit2 = 7,
+    Q4NX_Q4K = 8,
+    Q4NX_Q4_1 = 9,
+    Q4NX_Q1_0 = 10
 }
 
 /// <summary>
