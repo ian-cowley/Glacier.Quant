@@ -4,14 +4,21 @@ All measurements on this page were executed directly in `Release` mode (`-c Rele
 
 ---
 
-## Reference Workstation
+## Reference Hardware
 
+### Workstation 1 — Windows 11 x64 (`AVX-512F` / `AvxVnni`)
 - **CPU:** AMD Ryzen AI 9 HX 370 (12C/24T Zen 5, AVX-512)
 - **Discrete GPU:** NVIDIA GeForce RTX 4060 Laptop GPU (8 GB VRAM, `sm_89`)
 - **Integrated GPU:** AMD Radeon 890M Graphics (RDNA 3.5)
 - **RAM:** 31 GB
 - **OS:** Windows 11 (`10.0.26300.0`)
 - **Runtime:** `.NET 10.0.15` (`.NET SDK 11.0.100`, Release x64, `AVX-512F=True`, `AVX2=True`, `FMA=True`, `24` threads)
+
+### Workstation 2 — Apple Silicon M6 (`AdvSimd.Arm64`)
+- **SoC / CPU:** Apple M6 (12 cores: 2 Super + 4 Performance + 6 Efficiency)
+- **Unified Memory:** `32 GiB` (`128 B` cache line, `16384 B` page size)
+- **OS:** `macOS 27.3.0` (Darwin `27.3.0`, `Arm64`)
+- **Runtime:** `.NET 10.0.16` (Release `Arm64`, `AdvSimd=True`, `AdvSimd.Arm64=True`, `Dp.Arm64=True`)
 
 ---
 
@@ -91,3 +98,22 @@ Reproduce with `dotnet run --project benchmarks/Glacier.Quant.Benchmarks/Glacier
 | `AffineQuantizer.QuantizePerChannel` (INT8) | `64 x 1024` | `12.831 us` | `7.223 us` | `0.061 us` | `0 B` | `1.78x` |
 | `QuantizedGemmInt8.MatMulInt8` | `32x128 * 128x128` | `18.844 us` (`0 B`) | `7.710 us` | `0.105 us` | `0 B` | `2.44x` |
 | `QuantizedGemmInt8.MatMulRequantizeInt8` | `32x128 * 128x128` | `429.280 us` (`1,072 B`) | `12.811 us` | `0.021 us` | `0 B` | `33.51x` |
+
+---
+
+## 8. Apple Silicon M6 ARM64 NEON (`AdvSimd.Arm64`, `v1.7.0`)
+
+Measured in `Release` (`5` warmup / `40` timed iterations, `.NET 10.0.16` `Arm64`, `macOS 27.3.0`, single-thread medians):
+
+| Benchmark | Shape | Median (ms) | Mean (ms) | p95 (ms) | Primary Throughput | Secondary | vs Scalar |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `q8_0_dequantize` | `N=65536` | `0.0042` | `0.0042` | `0.0042` | **62.42 GB/s** | — | `5.59x` |
+| `q4_k_dequantize` | `N=65536` | `0.0046` | `0.0046` | `0.0046` | **56.99 GB/s** | — | `4.66x` |
+| `hadamard_sylvester_256` | `65536 floats (256x256)` | `0.0122` | `0.0120` | `0.0122` | **21.49 GB/s** | `0.09 ms` scalar | `7.75x` |
+| `q8_0_quantize` | `N=65536` | `0.0172` | `0.0172` | `0.0173` | **15.24 GB/s** | — | `5.24x` |
+| `q4_k_quantize` | `N=65536` | `0.0293` | `0.0297` | `0.0302` | **8.947 GB/s** (`8.95 GB/s`) | — | `3.85x` |
+| `fp8_e4m3_quantize` | `N=65536` | `0.0363` | `0.0365` | `0.0364` | **7.222 GB/s** (`7.22 GB/s`) | — | `5.93x` |
+| `fp8_e4m3_dequantize` | `N=65536` | `0.0160` | `0.0164` | `0.0163` | **16.38 GB/s** | — | `1.53x` |
+| `htq2_gemv_soa` | `1024x1024 (1T)` | `0.0668` | `0.0674` | `0.0717` | **31.39 GFLOPS** | `4.415 GB/s` | `3.22x` |
+| `htq3_gemv_soa` | `1024x1024 (1T)` | `0.0974` | `0.0969` | `0.1010` | **21.52 GFLOPS** | `4.371 GB/s` | `3.62x` |
+| `nariq_dot_tile_row` | `4096 x 16` | `0.0127` | `0.0127` | `0.0145` | **322.52 M rows/s** | `10.32 GFLOPS` | `3.08x` |
