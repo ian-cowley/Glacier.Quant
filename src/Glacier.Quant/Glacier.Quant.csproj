@@ -10,8 +10,9 @@
     
     <!-- Package Metadata -->
     <PackageId>Glacier.Quant</PackageId>
-    <Version>1.6.4</Version>
-    <PackageReleaseNotes>v1.6.4: Added pure inline VEX/SSE4.1 ConvertFourHalfToSingleSse41 FP16-to-FP32 scale conversion (plus Avx.Permute broadcast) in GemvHtq2Avx2Core and GemvHtq3Avx2Core, eliminating RyuJIT Half.op_Explicit calls, vzeroupper transitions, and YMM register spills on non-AVX-512 AVX2 CPUs (Zen 2/3).</PackageReleaseNotes>
+    <Version>1.7.0</Version>
+    <PackageReleaseNotes>v1.7.0: Added ARM64 NEON (AdvSimd) hot paths across AffineQuantizer, AwqCalibrator, HadamardTransform, Htq2Htq3SimdKernels, NariQTrellisCodec, and SimdQuantizer with M6 parity tests; updated Glacier.Strix references to Glacier.Engine.
+v1.6.4: Added pure inline VEX/SSE4.1 ConvertFourHalfToSingleSse41 FP16-to-FP32 scale conversion (plus Avx.Permute broadcast) in GemvHtq2Avx2Core and GemvHtq3Avx2Core, eliminating RyuJIT Half.op_Explicit calls, vzeroupper transitions, and YMM register spills on non-AVX-512 AVX2 CPUs (Zen 2/3).</PackageReleaseNotes>
     <Authors>Ian Cowley</Authors>
     <Company>Glacier Software</Company>
     <Product>Glacier .NET 10 Ecosystem</Product>

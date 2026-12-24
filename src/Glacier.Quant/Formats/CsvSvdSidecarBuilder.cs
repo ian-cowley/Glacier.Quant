@@ -450,14 +450,14 @@ public sealed class CsvSvdSidecar
 /// <summary>
 /// Builds mathematically exact <c>STXCSV64</c> v1 CSV-SVD branch-and-bound <c>lm_head</c> sidecars
 /// (rank-<c>r</c> SVD basis + Q8_0 projected rows + orthogonal residual clusters + ceiling-rounded FP16 residual norms)
-/// matching <c>Glacier.Strix/src/csv_svd_lmhead.cpp</c> and <c>tools/build_lmhead_sidecar.py</c>.
+/// matching <c>Glacier.Engine/src/csv_svd_lmhead.cpp</c> and <c>tools/build_lmhead_sidecar.py</c>.
 /// </summary>
 public static class CsvSvdSidecarBuilder
 {
     /// <summary>
     /// Converts an IEEE FP32 value to FP16 rounding toward <c>+Infinity</c> (ceiling) so upper-bound
     /// residual norms <c>rho_i</c> never round downward and preserve zero false-negative pruning.
-    /// Matches <c>f32_to_f16_ceil</c> in <c>Glacier.Strix/src/csv_svd_lmhead.cpp</c>.
+    /// Matches <c>f32_to_f16_ceil</c> in <c>Glacier.Engine/src/csv_svd_lmhead.cpp</c>.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static Half FloatToHalfCeil(float x)

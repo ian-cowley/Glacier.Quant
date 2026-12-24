@@ -4,12 +4,13 @@ using System;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 using System.Threading.Tasks;
 
 /// <summary>
 /// High-throughput SIMD-accelerated Hadamard-rotated Gaussian 2-bit (HTQ2, 2.25 BPW) and
-/// 3-bit (HTQ3, 3.25 BPW) SOA GEMV and bit-packing kernels matching <c>Glacier.Strix/include/strix/htq2_format.h</c>.
+/// 3-bit (HTQ3, 3.25 BPW) SOA GEMV and bit-packing kernels matching <c>Glacier.Engine/include/strix/htq2_format.h</c>.
 /// Channel equilibration (<c>invS</c>) and orthonormal WHT64 rotation are applied once per token on <c>x</c>.
 /// </summary>
 public static unsafe class Htq2Htq3SimdKernels
@@ -268,6 +269,7 @@ public static unsafe class Htq2Htq3SimdKernels
         fixed (float* pY = yOut)
         {
             bool useAvx2 = Avx2.IsSupported;
+            bool useAdvSimd = !useAvx2 && AdvSimd.Arm64.IsSupported;
             int workers = 0;
             if (parallelRows && rows >= 128)
             {
@@ -289,6 +291,8 @@ public static unsafe class Htq2Htq3SimdKernels
                     int r1 = Math.Min(rows, r0 + chunk);
                     if (useAvx2)
                         GemvHtq2Avx2Core((byte*)qPtr, (Half*)sPtr, (float*)xPtr, (float*)yPtr, r0, r1, blocksPerRow);
+                    else if (useAdvSimd)
+                        GemvHtq2AdvSimdCore((byte*)qPtr, (Half*)sPtr, (float*)xPtr, (float*)yPtr, r0, r1, blocksPerRow);
                     else
                         GemvHtq2ScalarCore((byte*)qPtr, (Half*)sPtr, (float*)xPtr, (float*)yPtr, r0, r1, blocksPerRow);
                 });
@@ -296,6 +300,10 @@ public static unsafe class Htq2Htq3SimdKernels
             else if (useAvx2)
             {
                 GemvHtq2Avx2Core(pQ2, pSc, pX, pY, 0, rows, blocksPerRow);
+            }
+            else if (useAdvSimd)
+            {
+                GemvHtq2AdvSimdCore(pQ2, pSc, pX, pY, 0, rows, blocksPerRow);
             }
             else
             {
@@ -342,6 +350,7 @@ public static unsafe class Htq2Htq3SimdKernels
         fixed (float* pY = yOut)
         {
             bool useAvx2 = Avx2.IsSupported;
+            bool useAdvSimd = !useAvx2 && AdvSimd.Arm64.IsSupported;
             int workers = 0;
             if (parallelRows && rows >= 128)
             {
@@ -363,6 +372,8 @@ public static unsafe class Htq2Htq3SimdKernels
                     int r1 = Math.Min(rows, r0 + chunk);
                     if (useAvx2)
                         GemvHtq3Avx2Core((byte*)qPtr, (Half*)sPtr, (float*)xPtr, (float*)yPtr, r0, r1, blocksPerRow);
+                    else if (useAdvSimd)
+                        GemvHtq3AdvSimdCore((byte*)qPtr, (Half*)sPtr, (float*)xPtr, (float*)yPtr, r0, r1, blocksPerRow);
                     else
                         GemvHtq3ScalarCore((byte*)qPtr, (Half*)sPtr, (float*)xPtr, (float*)yPtr, r0, r1, blocksPerRow);
                 });
@@ -370,6 +381,10 @@ public static unsafe class Htq2Htq3SimdKernels
             else if (useAvx2)
             {
                 GemvHtq3Avx2Core(pQ3, pSc, pX, pY, 0, rows, blocksPerRow);
+            }
+            else if (useAdvSimd)
+            {
+                GemvHtq3AdvSimdCore(pQ3, pSc, pX, pY, 0, rows, blocksPerRow);
             }
             else
             {
@@ -833,5 +848,312 @@ public static unsafe class Htq2Htq3SimdKernels
         Vector128<float> shuf = Sse3.MoveHighAndDuplicate(s);
         Vector128<float> sums = Sse.Add(s, shuf);
         return Sse.AddScalar(sums, Sse.MoveHighToLow(shuf, sums)).ToScalar();
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static float HorizontalSumAdvSimd(Vector128<float> v)
+    {
+        var p = AdvSimd.Arm64.AddPairwise(v, v);
+        return AdvSimd.Arm64.AddPairwiseScalar(p.GetLower()).ToScalar();
+    }
+
+    /// <summary>
+    /// Converts 4 IEEE-754 binary16 values packed in <see cref="ushort"/> bit patterns to FP32 using pure NEON
+    /// instructions (zero function calls, FTZ-safe subnormal decoding, exact Inf/NaN handling).
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static Vector128<float> ConvertFourHalfToSingleAdvSimd(ushort h0, ushort h1, ushort h2, ushort h3)
+    {
+        Vector128<int> v = Vector128.Create((int)h0, (int)h1, (int)h2, (int)h3);
+        Vector128<int> sign = Vector128.ShiftLeft(AdvSimd.And(v, Vector128.Create(0x8000)), 16);
+        Vector128<int> abs = AdvSimd.And(v, Vector128.Create(0x7FFF));
+        Vector128<int> expMant = Vector128.ShiftLeft(abs, 13);
+        Vector128<int> normalBits = AdvSimd.Add(expMant, Vector128.Create(0x38000000));
+
+        // Zero & subnormal FP16 (exp == 0, abs < 0x0400): FTZ-safe normal FP32 subtraction (2^-14 * (1 + m/1024) - 2^-14).
+        Vector128<int> isDenorm = AdvSimd.CompareLessThan(abs, Vector128.Create(0x0400));
+        Vector128<int> denormBiased = AdvSimd.Add(expMant, Vector128.Create(0x38800000));
+        Vector128<float> denormVal = AdvSimd.Subtract(denormBiased.AsSingle(), Vector128.Create(BitConverter.Int32BitsToSingle(0x38800000)));
+        Vector128<int> finiteBits = AdvSimd.BitwiseSelect(isDenorm, denormVal.AsInt32(), normalBits);
+
+        // Inf & NaN FP16 (exp == 31, abs > 0x7BFF): set exponent 0xFF and quiet NaN bit when mantissa != 0.
+        Vector128<int> isInfOrNan = AdvSimd.CompareGreaterThan(abs, Vector128.Create(0x7BFF));
+        Vector128<int> isNan = AdvSimd.CompareGreaterThan(abs, Vector128.Create(0x7C00));
+        Vector128<int> specialMask = AdvSimd.Or(
+            AdvSimd.And(isInfOrNan, Vector128.Create(0x7F800000)),
+            AdvSimd.And(isNan, Vector128.Create(0x00400000)));
+
+        return AdvSimd.Or(AdvSimd.Or(finiteBits, specialMask), sign).AsSingle();
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<float> DotHtq2BlockAdvSimd(
+        byte* qb,
+        float* xb,
+        Vector128<byte> lut128,
+        Vector128<byte> m0c,
+        Vector128<byte> shuf0,
+        Vector128<byte> shuf1,
+        Vector128<byte> shuf2,
+        Vector128<byte> shuf3,
+        Vector128<byte> byteAdd)
+    {
+        Vector128<byte> q = Vector128.Load(qb);
+        Vector128<byte> p0 = AdvSimd.And(AdvSimd.ShiftLeftLogical(q.AsUInt16(), 2).AsByte(), m0c);
+        Vector128<byte> p1 = AdvSimd.And(q, m0c);
+        Vector128<byte> p2 = AdvSimd.And(AdvSimd.ShiftRightLogical(q.AsUInt16(), 2).AsByte(), m0c);
+        Vector128<byte> p3 = AdvSimd.And(AdvSimd.ShiftRightLogical(q.AsUInt16(), 4).AsByte(), m0c);
+
+        Vector128<byte> p02Lo = AdvSimd.Arm64.ZipLow(p0, p2);
+        Vector128<byte> p13Lo = AdvSimd.Arm64.ZipLow(p1, p3);
+        Vector128<byte> c0 = AdvSimd.Arm64.ZipLow(p02Lo, p13Lo);
+        Vector128<byte> c1 = AdvSimd.Arm64.ZipHigh(p02Lo, p13Lo);
+        Vector128<byte> p02Hi = AdvSimd.Arm64.ZipHigh(p0, p2);
+        Vector128<byte> p13Hi = AdvSimd.Arm64.ZipHigh(p1, p3);
+        Vector128<byte> c2 = AdvSimd.Arm64.ZipLow(p02Hi, p13Hi);
+        Vector128<byte> c3 = AdvSimd.Arm64.ZipHigh(p02Hi, p13Hi);
+
+        Vector128<float> acc0 = AdvSimd.Multiply(
+            AdvSimd.Arm64.VectorTableLookup(lut128, AdvSimd.Or(AdvSimd.Arm64.VectorTableLookup(c0, shuf0), byteAdd)).AsSingle(),
+            Vector128.Load(xb));
+        Vector128<float> acc1 = AdvSimd.Multiply(
+            AdvSimd.Arm64.VectorTableLookup(lut128, AdvSimd.Or(AdvSimd.Arm64.VectorTableLookup(c0, shuf1), byteAdd)).AsSingle(),
+            Vector128.Load(xb + 4));
+        Vector128<float> acc2 = AdvSimd.Multiply(
+            AdvSimd.Arm64.VectorTableLookup(lut128, AdvSimd.Or(AdvSimd.Arm64.VectorTableLookup(c0, shuf2), byteAdd)).AsSingle(),
+            Vector128.Load(xb + 8));
+        Vector128<float> acc3 = AdvSimd.Multiply(
+            AdvSimd.Arm64.VectorTableLookup(lut128, AdvSimd.Or(AdvSimd.Arm64.VectorTableLookup(c0, shuf3), byteAdd)).AsSingle(),
+            Vector128.Load(xb + 12));
+
+        acc0 = AdvSimd.FusedMultiplyAdd(acc0, AdvSimd.Arm64.VectorTableLookup(lut128, AdvSimd.Or(AdvSimd.Arm64.VectorTableLookup(c1, shuf0), byteAdd)).AsSingle(), Vector128.Load(xb + 16));
+        acc1 = AdvSimd.FusedMultiplyAdd(acc1, AdvSimd.Arm64.VectorTableLookup(lut128, AdvSimd.Or(AdvSimd.Arm64.VectorTableLookup(c1, shuf1), byteAdd)).AsSingle(), Vector128.Load(xb + 20));
+        acc2 = AdvSimd.FusedMultiplyAdd(acc2, AdvSimd.Arm64.VectorTableLookup(lut128, AdvSimd.Or(AdvSimd.Arm64.VectorTableLookup(c1, shuf2), byteAdd)).AsSingle(), Vector128.Load(xb + 24));
+        acc3 = AdvSimd.FusedMultiplyAdd(acc3, AdvSimd.Arm64.VectorTableLookup(lut128, AdvSimd.Or(AdvSimd.Arm64.VectorTableLookup(c1, shuf3), byteAdd)).AsSingle(), Vector128.Load(xb + 28));
+
+        acc0 = AdvSimd.FusedMultiplyAdd(acc0, AdvSimd.Arm64.VectorTableLookup(lut128, AdvSimd.Or(AdvSimd.Arm64.VectorTableLookup(c2, shuf0), byteAdd)).AsSingle(), Vector128.Load(xb + 32));
+        acc1 = AdvSimd.FusedMultiplyAdd(acc1, AdvSimd.Arm64.VectorTableLookup(lut128, AdvSimd.Or(AdvSimd.Arm64.VectorTableLookup(c2, shuf1), byteAdd)).AsSingle(), Vector128.Load(xb + 36));
+        acc2 = AdvSimd.FusedMultiplyAdd(acc2, AdvSimd.Arm64.VectorTableLookup(lut128, AdvSimd.Or(AdvSimd.Arm64.VectorTableLookup(c2, shuf2), byteAdd)).AsSingle(), Vector128.Load(xb + 40));
+        acc3 = AdvSimd.FusedMultiplyAdd(acc3, AdvSimd.Arm64.VectorTableLookup(lut128, AdvSimd.Or(AdvSimd.Arm64.VectorTableLookup(c2, shuf3), byteAdd)).AsSingle(), Vector128.Load(xb + 44));
+
+        acc0 = AdvSimd.FusedMultiplyAdd(acc0, AdvSimd.Arm64.VectorTableLookup(lut128, AdvSimd.Or(AdvSimd.Arm64.VectorTableLookup(c3, shuf0), byteAdd)).AsSingle(), Vector128.Load(xb + 48));
+        acc1 = AdvSimd.FusedMultiplyAdd(acc1, AdvSimd.Arm64.VectorTableLookup(lut128, AdvSimd.Or(AdvSimd.Arm64.VectorTableLookup(c3, shuf1), byteAdd)).AsSingle(), Vector128.Load(xb + 52));
+        acc2 = AdvSimd.FusedMultiplyAdd(acc2, AdvSimd.Arm64.VectorTableLookup(lut128, AdvSimd.Or(AdvSimd.Arm64.VectorTableLookup(c3, shuf2), byteAdd)).AsSingle(), Vector128.Load(xb + 56));
+        acc3 = AdvSimd.FusedMultiplyAdd(acc3, AdvSimd.Arm64.VectorTableLookup(lut128, AdvSimd.Or(AdvSimd.Arm64.VectorTableLookup(c3, shuf3), byteAdd)).AsSingle(), Vector128.Load(xb + 60));
+
+        return AdvSimd.Add(AdvSimd.Add(acc0, acc1), AdvSimd.Add(acc2, acc3));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static void GemvHtq2AdvSimdCore(byte* pQ2, Half* pSc, float* pX, float* pY, int r0, int r1, int blocksPerRow)
+    {
+        float[] lut = s_htq2Codebook;
+        Vector128<byte> lut128 = Vector128.Create(lut[0], lut[1], lut[2], lut[3]).AsByte();
+        Vector128<byte> m0c = Vector128.Create((byte)0x0C);
+        Vector128<byte> shuf0 = Vector128.Create((byte)0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3);
+        Vector128<byte> shuf1 = Vector128.Create((byte)4, 4, 4, 4, 5, 5, 5, 5, 6, 6, 6, 6, 7, 7, 7, 7);
+        Vector128<byte> shuf2 = Vector128.Create((byte)8, 8, 8, 8, 9, 9, 9, 9, 10, 10, 10, 10, 11, 11, 11, 11);
+        Vector128<byte> shuf3 = Vector128.Create((byte)12, 12, 12, 12, 13, 13, 13, 13, 14, 14, 14, 14, 15, 15, 15, 15);
+        Vector128<byte> byteAdd = Vector128.Create(0x03020100u).AsByte();
+        ushort* pScBits = (ushort*)pSc;
+        nint rowStrideQ = (nint)blocksPerRow * 16;
+
+        int r = r0;
+        for (; r + 3 < r1; r += 4)
+        {
+            nint sc0 = (nint)r * blocksPerRow;
+            nint sc1 = sc0 + blocksPerRow;
+            nint sc2 = sc1 + blocksPerRow;
+            nint sc3 = sc2 + blocksPerRow;
+            byte* q0 = pQ2 + sc0 * 16;
+            byte* q1 = q0 + rowStrideQ;
+            byte* q2 = q1 + rowStrideQ;
+            byte* q3 = q2 + rowStrideQ;
+
+            Vector128<float> tot0 = Vector128<float>.Zero;
+            Vector128<float> tot1 = Vector128<float>.Zero;
+            Vector128<float> tot2 = Vector128<float>.Zero;
+            Vector128<float> tot3 = Vector128<float>.Zero;
+
+            for (int b = 0; b < blocksPerRow; b++)
+            {
+                float* xb = pX + ((nint)b << 6);
+                nint qbOff = (nint)b * 16;
+
+                Vector128<float> d0 = DotHtq2BlockAdvSimd(q0 + qbOff, xb, lut128, m0c, shuf0, shuf1, shuf2, shuf3, byteAdd);
+                Vector128<float> d1 = DotHtq2BlockAdvSimd(q1 + qbOff, xb, lut128, m0c, shuf0, shuf1, shuf2, shuf3, byteAdd);
+                Vector128<float> d2 = DotHtq2BlockAdvSimd(q2 + qbOff, xb, lut128, m0c, shuf0, shuf1, shuf2, shuf3, byteAdd);
+                Vector128<float> d3 = DotHtq2BlockAdvSimd(q3 + qbOff, xb, lut128, m0c, shuf0, shuf1, shuf2, shuf3, byteAdd);
+
+                Vector128<float> sc128 = ConvertFourHalfToSingleAdvSimd(
+                    pScBits[sc0 + b], pScBits[sc1 + b], pScBits[sc2 + b], pScBits[sc3 + b]);
+
+                tot0 = AdvSimd.FusedMultiplyAdd(tot0, d0, Vector128.Create(sc128.GetElement(0)));
+                tot1 = AdvSimd.FusedMultiplyAdd(tot1, d1, Vector128.Create(sc128.GetElement(1)));
+                tot2 = AdvSimd.FusedMultiplyAdd(tot2, d2, Vector128.Create(sc128.GetElement(2)));
+                tot3 = AdvSimd.FusedMultiplyAdd(tot3, d3, Vector128.Create(sc128.GetElement(3)));
+            }
+
+            pY[r] = HorizontalSumAdvSimd(tot0);
+            pY[r + 1] = HorizontalSumAdvSimd(tot1);
+            pY[r + 2] = HorizontalSumAdvSimd(tot2);
+            pY[r + 3] = HorizontalSumAdvSimd(tot3);
+        }
+
+        for (; r < r1; r++)
+        {
+            nint scBase = (nint)r * blocksPerRow;
+            byte* qRow = pQ2 + scBase * 16;
+            Vector128<float> tot = Vector128<float>.Zero;
+            for (int b = 0; b < blocksPerRow; b++)
+            {
+                float* xb = pX + ((nint)b << 6);
+                Vector128<float> d = DotHtq2BlockAdvSimd(qRow + (nint)b * 16, xb, lut128, m0c, shuf0, shuf1, shuf2, shuf3, byteAdd);
+                ushort h = pScBits[scBase + b];
+                float sc = ConvertFourHalfToSingleAdvSimd(h, h, h, h).ToScalar();
+                tot = AdvSimd.FusedMultiplyAdd(tot, d, Vector128.Create(sc));
+            }
+            pY[r] = HorizontalSumAdvSimd(tot);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<float> LookupHtq3QuadAdvSimd(
+        Vector128<uint> packed,
+        Vector128<int> negShifts,
+        Vector128<uint> vMask7,
+        Vector128<uint> vByteRep,
+        Vector128<uint> vByteAdd,
+        Vector128<byte> vLut0,
+        Vector128<byte> vLut1)
+    {
+        Vector128<uint> codes = AdvSimd.And(AdvSimd.ShiftLogical(packed, negShifts), vMask7);
+        Vector128<uint> byteIdx = AdvSimd.Or(AdvSimd.Multiply(AdvSimd.ShiftLeftLogical(codes, 2), vByteRep), vByteAdd);
+        return AdvSimd.Arm64.VectorTableLookup((vLut0, vLut1), byteIdx.AsByte()).AsSingle();
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<float> DotHtq3BlockAdvSimd(
+        byte* qb,
+        float* xb,
+        Vector128<byte> vLut0,
+        Vector128<byte> vLut1,
+        Vector128<int> vShiftsLo,
+        Vector128<int> vShiftsHi,
+        Vector128<int> vShifts7Lo,
+        Vector128<int> vShifts7Hi,
+        Vector128<uint> vMask7,
+        Vector128<uint> vByteRep,
+        Vector128<uint> vByteAdd)
+    {
+        // For g=0..6, [qb+g*3 .. qb+g*3+3] <= qb[21] < 24. For g=7, [qb+20 .. qb+23] stays strictly in-bounds.
+        Vector128<uint> p0 = Vector128.Create(*(uint*)(qb + 0));
+        Vector128<float> acc0 = AdvSimd.Multiply(LookupHtq3QuadAdvSimd(p0, vShiftsLo, vMask7, vByteRep, vByteAdd, vLut0, vLut1), Vector128.Load(xb));
+        Vector128<float> acc1 = AdvSimd.Multiply(LookupHtq3QuadAdvSimd(p0, vShiftsHi, vMask7, vByteRep, vByteAdd, vLut0, vLut1), Vector128.Load(xb + 4));
+
+        Vector128<uint> p1 = Vector128.Create(*(uint*)(qb + 3));
+        acc0 = AdvSimd.FusedMultiplyAdd(acc0, LookupHtq3QuadAdvSimd(p1, vShiftsLo, vMask7, vByteRep, vByteAdd, vLut0, vLut1), Vector128.Load(xb + 8));
+        acc1 = AdvSimd.FusedMultiplyAdd(acc1, LookupHtq3QuadAdvSimd(p1, vShiftsHi, vMask7, vByteRep, vByteAdd, vLut0, vLut1), Vector128.Load(xb + 12));
+
+        Vector128<uint> p2 = Vector128.Create(*(uint*)(qb + 6));
+        acc0 = AdvSimd.FusedMultiplyAdd(acc0, LookupHtq3QuadAdvSimd(p2, vShiftsLo, vMask7, vByteRep, vByteAdd, vLut0, vLut1), Vector128.Load(xb + 16));
+        acc1 = AdvSimd.FusedMultiplyAdd(acc1, LookupHtq3QuadAdvSimd(p2, vShiftsHi, vMask7, vByteRep, vByteAdd, vLut0, vLut1), Vector128.Load(xb + 20));
+
+        Vector128<uint> p3 = Vector128.Create(*(uint*)(qb + 9));
+        acc0 = AdvSimd.FusedMultiplyAdd(acc0, LookupHtq3QuadAdvSimd(p3, vShiftsLo, vMask7, vByteRep, vByteAdd, vLut0, vLut1), Vector128.Load(xb + 24));
+        acc1 = AdvSimd.FusedMultiplyAdd(acc1, LookupHtq3QuadAdvSimd(p3, vShiftsHi, vMask7, vByteRep, vByteAdd, vLut0, vLut1), Vector128.Load(xb + 28));
+
+        Vector128<uint> p4 = Vector128.Create(*(uint*)(qb + 12));
+        acc0 = AdvSimd.FusedMultiplyAdd(acc0, LookupHtq3QuadAdvSimd(p4, vShiftsLo, vMask7, vByteRep, vByteAdd, vLut0, vLut1), Vector128.Load(xb + 32));
+        acc1 = AdvSimd.FusedMultiplyAdd(acc1, LookupHtq3QuadAdvSimd(p4, vShiftsHi, vMask7, vByteRep, vByteAdd, vLut0, vLut1), Vector128.Load(xb + 36));
+
+        Vector128<uint> p5 = Vector128.Create(*(uint*)(qb + 15));
+        acc0 = AdvSimd.FusedMultiplyAdd(acc0, LookupHtq3QuadAdvSimd(p5, vShiftsLo, vMask7, vByteRep, vByteAdd, vLut0, vLut1), Vector128.Load(xb + 40));
+        acc1 = AdvSimd.FusedMultiplyAdd(acc1, LookupHtq3QuadAdvSimd(p5, vShiftsHi, vMask7, vByteRep, vByteAdd, vLut0, vLut1), Vector128.Load(xb + 44));
+
+        Vector128<uint> p6 = Vector128.Create(*(uint*)(qb + 18));
+        acc0 = AdvSimd.FusedMultiplyAdd(acc0, LookupHtq3QuadAdvSimd(p6, vShiftsLo, vMask7, vByteRep, vByteAdd, vLut0, vLut1), Vector128.Load(xb + 48));
+        acc1 = AdvSimd.FusedMultiplyAdd(acc1, LookupHtq3QuadAdvSimd(p6, vShiftsHi, vMask7, vByteRep, vByteAdd, vLut0, vLut1), Vector128.Load(xb + 52));
+
+        Vector128<uint> p7 = Vector128.Create(*(uint*)(qb + 20));
+        acc0 = AdvSimd.FusedMultiplyAdd(acc0, LookupHtq3QuadAdvSimd(p7, vShifts7Lo, vMask7, vByteRep, vByteAdd, vLut0, vLut1), Vector128.Load(xb + 56));
+        acc1 = AdvSimd.FusedMultiplyAdd(acc1, LookupHtq3QuadAdvSimd(p7, vShifts7Hi, vMask7, vByteRep, vByteAdd, vLut0, vLut1), Vector128.Load(xb + 60));
+
+        return AdvSimd.Add(acc0, acc1);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static void GemvHtq3AdvSimdCore(byte* pQ3, Half* pSc, float* pX, float* pY, int r0, int r1, int blocksPerRow)
+    {
+        float[] lut = s_htq3Codebook;
+        var vLut0 = Vector128.Create(lut[0], lut[1], lut[2], lut[3]).AsByte();
+        var vLut1 = Vector128.Create(lut[4], lut[5], lut[6], lut[7]).AsByte();
+        var vShiftsLo = Vector128.Create(0, -3, -6, -9);
+        var vShiftsHi = Vector128.Create(-12, -15, -18, -21);
+        var vShifts7Lo = Vector128.Create(-8, -11, -14, -17);
+        var vShifts7Hi = Vector128.Create(-20, -23, -26, -29);
+        var vMask7 = Vector128.Create(7u);
+        var vByteRep = Vector128.Create(0x01010101u);
+        var vByteAdd = Vector128.Create(0x03020100u);
+        ushort* pScBits = (ushort*)pSc;
+        nint rowStrideQ = (nint)blocksPerRow * 24;
+
+        int r = r0;
+        for (; r + 3 < r1; r += 4)
+        {
+            nint sc0 = (nint)r * blocksPerRow;
+            nint sc1 = sc0 + blocksPerRow;
+            nint sc2 = sc1 + blocksPerRow;
+            nint sc3 = sc2 + blocksPerRow;
+            byte* q0 = pQ3 + sc0 * 24;
+            byte* q1 = q0 + rowStrideQ;
+            byte* q2 = q1 + rowStrideQ;
+            byte* q3 = q2 + rowStrideQ;
+
+            Vector128<float> tot0 = Vector128<float>.Zero;
+            Vector128<float> tot1 = Vector128<float>.Zero;
+            Vector128<float> tot2 = Vector128<float>.Zero;
+            Vector128<float> tot3 = Vector128<float>.Zero;
+
+            for (int b = 0; b < blocksPerRow; b++)
+            {
+                float* xb = pX + ((nint)b << 6);
+                nint qbOff = (nint)b * 24;
+
+                Vector128<float> d0 = DotHtq3BlockAdvSimd(q0 + qbOff, xb, vLut0, vLut1, vShiftsLo, vShiftsHi, vShifts7Lo, vShifts7Hi, vMask7, vByteRep, vByteAdd);
+                Vector128<float> d1 = DotHtq3BlockAdvSimd(q1 + qbOff, xb, vLut0, vLut1, vShiftsLo, vShiftsHi, vShifts7Lo, vShifts7Hi, vMask7, vByteRep, vByteAdd);
+                Vector128<float> d2 = DotHtq3BlockAdvSimd(q2 + qbOff, xb, vLut0, vLut1, vShiftsLo, vShiftsHi, vShifts7Lo, vShifts7Hi, vMask7, vByteRep, vByteAdd);
+                Vector128<float> d3 = DotHtq3BlockAdvSimd(q3 + qbOff, xb, vLut0, vLut1, vShiftsLo, vShiftsHi, vShifts7Lo, vShifts7Hi, vMask7, vByteRep, vByteAdd);
+
+                Vector128<float> sc128 = ConvertFourHalfToSingleAdvSimd(
+                    pScBits[sc0 + b], pScBits[sc1 + b], pScBits[sc2 + b], pScBits[sc3 + b]);
+
+                tot0 = AdvSimd.FusedMultiplyAdd(tot0, d0, Vector128.Create(sc128.GetElement(0)));
+                tot1 = AdvSimd.FusedMultiplyAdd(tot1, d1, Vector128.Create(sc128.GetElement(1)));
+                tot2 = AdvSimd.FusedMultiplyAdd(tot2, d2, Vector128.Create(sc128.GetElement(2)));
+                tot3 = AdvSimd.FusedMultiplyAdd(tot3, d3, Vector128.Create(sc128.GetElement(3)));
+            }
+
+            pY[r] = HorizontalSumAdvSimd(tot0);
+            pY[r + 1] = HorizontalSumAdvSimd(tot1);
+            pY[r + 2] = HorizontalSumAdvSimd(tot2);
+            pY[r + 3] = HorizontalSumAdvSimd(tot3);
+        }
+
+        for (; r < r1; r++)
+        {
+            nint scBase = (nint)r * blocksPerRow;
+            byte* qRow = pQ3 + scBase * 24;
+            Vector128<float> tot = Vector128<float>.Zero;
+            for (int b = 0; b < blocksPerRow; b++)
+            {
+                float* xb = pX + ((nint)b << 6);
+                Vector128<float> d = DotHtq3BlockAdvSimd(qRow + (nint)b * 24, xb, vLut0, vLut1, vShiftsLo, vShiftsHi, vShifts7Lo, vShifts7Hi, vMask7, vByteRep, vByteAdd);
+                ushort h = pScBits[scBase + b];
+                float sc = ConvertFourHalfToSingleAdvSimd(h, h, h, h).ToScalar();
+                tot = AdvSimd.FusedMultiplyAdd(tot, d, Vector128.Create(sc));
+            }
+            pY[r] = HorizontalSumAdvSimd(tot);
+        }
     }
 }

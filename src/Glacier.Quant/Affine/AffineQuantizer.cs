@@ -8,6 +8,7 @@ using System.Buffers;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 
 namespace Glacier.Quant.Affine;
@@ -156,6 +157,35 @@ public static unsafe class AffineQuantizer
                     *(long*)(pDst + i) = val64;
                 }
             }
+            else if (AdvSimd.IsSupported && src.Length >= 8)
+            {
+                var vInvScale = Vector128.Create(invScale);
+                var vZp = Vector128.Create(zp);
+                var vMin = Vector128.Create(qmin);
+                var vMax = Vector128.Create(qmax);
+                var vMinF = Vector128.Create((float)(qmin - zp));
+                var vMaxF = Vector128.Create((float)(qmax - zp));
+                var vPosInf = Vector128.Create(float.PositiveInfinity);
+
+                for (; i <= src.Length - 8; i += 8)
+                {
+                    var vf0 = Vector128.Load(pSrc + i);
+                    var fin0 = AdvSimd.And(AdvSimd.CompareEqual(vf0, vf0), AdvSimd.CompareLessThan(AdvSimd.Abs(vf0), vPosInf));
+                    vf0 = AdvSimd.BitwiseSelect(fin0, vf0, Vector128<float>.Zero);
+                    var vs0 = AdvSimd.Min(AdvSimd.Max(AdvSimd.RoundToNearest(AdvSimd.Multiply(vf0, vInvScale)), vMinF), vMaxF);
+                    var vi0 = AdvSimd.Min(AdvSimd.Max(AdvSimd.Add(AdvSimd.ConvertToInt32RoundToZero(vs0), vZp), vMin), vMax);
+
+                    var vf1 = Vector128.Load(pSrc + i + 4);
+                    var fin1 = AdvSimd.And(AdvSimd.CompareEqual(vf1, vf1), AdvSimd.CompareLessThan(AdvSimd.Abs(vf1), vPosInf));
+                    vf1 = AdvSimd.BitwiseSelect(fin1, vf1, Vector128<float>.Zero);
+                    var vs1 = AdvSimd.Min(AdvSimd.Max(AdvSimd.RoundToNearest(AdvSimd.Multiply(vf1, vInvScale)), vMinF), vMaxF);
+                    var vi1 = AdvSimd.Min(AdvSimd.Max(AdvSimd.Add(AdvSimd.ConvertToInt32RoundToZero(vs1), vZp), vMin), vMax);
+
+                    var packed16 = AdvSimd.ExtractNarrowingSaturateUpper(AdvSimd.ExtractNarrowingSaturateLower(vi0), vi1);
+                    var packed8 = AdvSimd.ExtractNarrowingSaturateLower(packed16);
+                    packed8.Store(pDst + i);
+                }
+            }
 
             for (; i < src.Length; i++)
             {
@@ -214,6 +244,35 @@ public static unsafe class AffineQuantizer
                     *(ulong*)(pDst + i) = val64;
                 }
             }
+            else if (AdvSimd.IsSupported && src.Length >= 8)
+            {
+                var vInvScale = Vector128.Create(invScale);
+                var vZp = Vector128.Create(zp);
+                var vMin = Vector128.Create(qmin);
+                var vMax = Vector128.Create(qmax);
+                var vMinF = Vector128.Create((float)(qmin - zp));
+                var vMaxF = Vector128.Create((float)(qmax - zp));
+                var vPosInf = Vector128.Create(float.PositiveInfinity);
+
+                for (; i <= src.Length - 8; i += 8)
+                {
+                    var vf0 = Vector128.Load(pSrc + i);
+                    var fin0 = AdvSimd.And(AdvSimd.CompareEqual(vf0, vf0), AdvSimd.CompareLessThan(AdvSimd.Abs(vf0), vPosInf));
+                    vf0 = AdvSimd.BitwiseSelect(fin0, vf0, Vector128<float>.Zero);
+                    var vs0 = AdvSimd.Min(AdvSimd.Max(AdvSimd.RoundToNearest(AdvSimd.Multiply(vf0, vInvScale)), vMinF), vMaxF);
+                    var vi0 = AdvSimd.Min(AdvSimd.Max(AdvSimd.Add(AdvSimd.ConvertToInt32RoundToZero(vs0), vZp), vMin), vMax);
+
+                    var vf1 = Vector128.Load(pSrc + i + 4);
+                    var fin1 = AdvSimd.And(AdvSimd.CompareEqual(vf1, vf1), AdvSimd.CompareLessThan(AdvSimd.Abs(vf1), vPosInf));
+                    vf1 = AdvSimd.BitwiseSelect(fin1, vf1, Vector128<float>.Zero);
+                    var vs1 = AdvSimd.Min(AdvSimd.Max(AdvSimd.RoundToNearest(AdvSimd.Multiply(vf1, vInvScale)), vMinF), vMaxF);
+                    var vi1 = AdvSimd.Min(AdvSimd.Max(AdvSimd.Add(AdvSimd.ConvertToInt32RoundToZero(vs1), vZp), vMin), vMax);
+
+                    var packed16 = AdvSimd.ExtractNarrowingSaturateUpper(AdvSimd.ExtractNarrowingSaturateLower(vi0), vi1);
+                    var packed8 = AdvSimd.ExtractNarrowingSaturateUnsignedLower(packed16);
+                    packed8.Store(pDst + i);
+                }
+            }
 
             for (; i < src.Length; i++)
             {
@@ -258,6 +317,23 @@ public static unsafe class AffineQuantizer
                     Vector256.Multiply(vf, vScale).Store(pDst + i);
                 }
             }
+            else if (AdvSimd.IsSupported && src.Length >= 8)
+            {
+                var vScale = Vector128.Create(scale);
+                var vZp = Vector128.Create(zp);
+
+                for (; i <= src.Length - 8; i += 8)
+                {
+                    var v8 = Vector64.Load(pSrc + i);
+                    var v16 = AdvSimd.SignExtendWideningLower(v8);
+                    var vInt0 = AdvSimd.SignExtendWideningLower(v16.GetLower());
+                    var vInt1 = AdvSimd.SignExtendWideningUpper(v16);
+                    var vf0 = AdvSimd.ConvertToSingle(AdvSimd.Subtract(vInt0, vZp));
+                    var vf1 = AdvSimd.ConvertToSingle(AdvSimd.Subtract(vInt1, vZp));
+                    AdvSimd.Multiply(vf0, vScale).Store(pDst + i);
+                    AdvSimd.Multiply(vf1, vScale).Store(pDst + i + 4);
+                }
+            }
 
             for (; i < src.Length; i++)
             {
@@ -297,6 +373,23 @@ public static unsafe class AffineQuantizer
                     var vDiff = Vector256.Subtract(vInt, vZp);
                     var vf = Avx.ConvertToVector256Single(vDiff);
                     Vector256.Multiply(vf, vScale).Store(pDst + i);
+                }
+            }
+            else if (AdvSimd.IsSupported && src.Length >= 8)
+            {
+                var vScale = Vector128.Create(scale);
+                var vZp = Vector128.Create(zp);
+
+                for (; i <= src.Length - 8; i += 8)
+                {
+                    var v8 = Vector64.Load(pSrc + i);
+                    var v16 = AdvSimd.ZeroExtendWideningLower(v8);
+                    var vInt0 = AdvSimd.ZeroExtendWideningLower(v16.GetLower()).AsInt32();
+                    var vInt1 = AdvSimd.ZeroExtendWideningUpper(v16).AsInt32();
+                    var vf0 = AdvSimd.ConvertToSingle(AdvSimd.Subtract(vInt0, vZp));
+                    var vf1 = AdvSimd.ConvertToSingle(AdvSimd.Subtract(vInt1, vZp));
+                    AdvSimd.Multiply(vf0, vScale).Store(pDst + i);
+                    AdvSimd.Multiply(vf1, vScale).Store(pDst + i + 4);
                 }
             }
 
@@ -343,6 +436,10 @@ public static unsafe class AffineQuantizer
                 {
                     QuantizeSliceAvx2(src.Slice(chBase, innerSize), dst.Slice(chBase, innerSize), invScale, zp, qmin, qmax);
                 }
+                else if (innerSize >= 8 && AdvSimd.IsSupported)
+                {
+                    QuantizeSliceAdvSimd(src.Slice(chBase, innerSize), dst.Slice(chBase, innerSize), invScale, zp, qmin, qmax);
+                }
                 else
                 {
                     for (int i = 0; i < innerSize; i++)
@@ -387,6 +484,10 @@ public static unsafe class AffineQuantizer
                 if (innerSize >= 8 && Avx2.IsSupported)
                 {
                     QuantizeSliceAvx2UInt8(src.Slice(chBase, innerSize), dst.Slice(chBase, innerSize), invScale, zp, qmin, qmax);
+                }
+                else if (innerSize >= 8 && AdvSimd.IsSupported)
+                {
+                    QuantizeSliceAdvSimdUInt8(src.Slice(chBase, innerSize), dst.Slice(chBase, innerSize), invScale, zp, qmin, qmax);
                 }
                 else
                 {
@@ -551,6 +652,90 @@ public static unsafe class AffineQuantizer
         }
     }
 
+    private static void QuantizeSliceAdvSimd(ReadOnlySpan<float> src, Span<sbyte> dst, float invScale, int zp, int qmin, int qmax)
+    {
+        int i = 0;
+        fixed (float* pSrc = src)
+        fixed (sbyte* pDst = dst)
+        {
+            var vInvScale = Vector128.Create(invScale);
+            var vZp = Vector128.Create(zp);
+            var vMin = Vector128.Create(qmin);
+            var vMax = Vector128.Create(qmax);
+            var vMinF = Vector128.Create((float)(qmin - zp));
+            var vMaxF = Vector128.Create((float)(qmax - zp));
+            var vPosInf = Vector128.Create(float.PositiveInfinity);
+
+            for (; i <= src.Length - 8; i += 8)
+            {
+                var vf0 = Vector128.Load(pSrc + i);
+                var fin0 = AdvSimd.And(AdvSimd.CompareEqual(vf0, vf0), AdvSimd.CompareLessThan(AdvSimd.Abs(vf0), vPosInf));
+                vf0 = AdvSimd.BitwiseSelect(fin0, vf0, Vector128<float>.Zero);
+                var vs0 = AdvSimd.Min(AdvSimd.Max(AdvSimd.RoundToNearest(AdvSimd.Multiply(vf0, vInvScale)), vMinF), vMaxF);
+                var vi0 = AdvSimd.Min(AdvSimd.Max(AdvSimd.Add(AdvSimd.ConvertToInt32RoundToZero(vs0), vZp), vMin), vMax);
+
+                var vf1 = Vector128.Load(pSrc + i + 4);
+                var fin1 = AdvSimd.And(AdvSimd.CompareEqual(vf1, vf1), AdvSimd.CompareLessThan(AdvSimd.Abs(vf1), vPosInf));
+                vf1 = AdvSimd.BitwiseSelect(fin1, vf1, Vector128<float>.Zero);
+                var vs1 = AdvSimd.Min(AdvSimd.Max(AdvSimd.RoundToNearest(AdvSimd.Multiply(vf1, vInvScale)), vMinF), vMaxF);
+                var vi1 = AdvSimd.Min(AdvSimd.Max(AdvSimd.Add(AdvSimd.ConvertToInt32RoundToZero(vs1), vZp), vMin), vMax);
+
+                var packed16 = AdvSimd.ExtractNarrowingSaturateUpper(AdvSimd.ExtractNarrowingSaturateLower(vi0), vi1);
+                AdvSimd.ExtractNarrowingSaturateLower(packed16).Store(pDst + i);
+            }
+
+            for (; i < src.Length; i++)
+            {
+                float v = float.IsFinite(pSrc[i]) ? pSrc[i] : 0.0f;
+                float scaled = Math.Clamp(MathF.Round(v * invScale, MidpointRounding.ToEven), (float)(qmin - zp), (float)(qmax - zp));
+                int q = (int)scaled + zp;
+                pDst[i] = (sbyte)Math.Clamp(q, qmin, qmax);
+            }
+        }
+    }
+
+    private static void QuantizeSliceAdvSimdUInt8(ReadOnlySpan<float> src, Span<byte> dst, float invScale, int zp, int qmin, int qmax)
+    {
+        int i = 0;
+        fixed (float* pSrc = src)
+        fixed (byte* pDst = dst)
+        {
+            var vInvScale = Vector128.Create(invScale);
+            var vZp = Vector128.Create(zp);
+            var vMin = Vector128.Create(qmin);
+            var vMax = Vector128.Create(qmax);
+            var vMinF = Vector128.Create((float)(qmin - zp));
+            var vMaxF = Vector128.Create((float)(qmax - zp));
+            var vPosInf = Vector128.Create(float.PositiveInfinity);
+
+            for (; i <= src.Length - 8; i += 8)
+            {
+                var vf0 = Vector128.Load(pSrc + i);
+                var fin0 = AdvSimd.And(AdvSimd.CompareEqual(vf0, vf0), AdvSimd.CompareLessThan(AdvSimd.Abs(vf0), vPosInf));
+                vf0 = AdvSimd.BitwiseSelect(fin0, vf0, Vector128<float>.Zero);
+                var vs0 = AdvSimd.Min(AdvSimd.Max(AdvSimd.RoundToNearest(AdvSimd.Multiply(vf0, vInvScale)), vMinF), vMaxF);
+                var vi0 = AdvSimd.Min(AdvSimd.Max(AdvSimd.Add(AdvSimd.ConvertToInt32RoundToZero(vs0), vZp), vMin), vMax);
+
+                var vf1 = Vector128.Load(pSrc + i + 4);
+                var fin1 = AdvSimd.And(AdvSimd.CompareEqual(vf1, vf1), AdvSimd.CompareLessThan(AdvSimd.Abs(vf1), vPosInf));
+                vf1 = AdvSimd.BitwiseSelect(fin1, vf1, Vector128<float>.Zero);
+                var vs1 = AdvSimd.Min(AdvSimd.Max(AdvSimd.RoundToNearest(AdvSimd.Multiply(vf1, vInvScale)), vMinF), vMaxF);
+                var vi1 = AdvSimd.Min(AdvSimd.Max(AdvSimd.Add(AdvSimd.ConvertToInt32RoundToZero(vs1), vZp), vMin), vMax);
+
+                var packed16 = AdvSimd.ExtractNarrowingSaturateUpper(AdvSimd.ExtractNarrowingSaturateLower(vi0), vi1);
+                AdvSimd.ExtractNarrowingSaturateUnsignedLower(packed16).Store(pDst + i);
+            }
+
+            for (; i < src.Length; i++)
+            {
+                float v = float.IsFinite(pSrc[i]) ? pSrc[i] : 0.0f;
+                float scaled = Math.Clamp(MathF.Round(v * invScale, MidpointRounding.ToEven), (float)(qmin - zp), (float)(qmax - zp));
+                int q = (int)scaled + zp;
+                pDst[i] = (byte)Math.Clamp(q, qmin, qmax);
+            }
+        }
+    }
+
     private static void ComputeRange(
         ReadOnlySpan<float> data,
         AffineCalibrationMethod method,
@@ -644,6 +829,28 @@ public static unsafe class AffineQuantizer
                 if (lo < min) min = lo;
                 if (hi > max) max = hi;
             }
+        }
+        else if (AdvSimd.Arm64.IsSupported && data.Length >= 4)
+        {
+            var vPosInf = Vector128.Create(float.PositiveInfinity);
+            var vNegInf = Vector128.Create(float.NegativeInfinity);
+            var vMin = vPosInf;
+            var vMax = vNegInf;
+            fixed (float* p = data)
+            {
+                for (; i <= data.Length - 4; i += 4)
+                {
+                    var v = Vector128.Load(p + i);
+                    var finiteMask = AdvSimd.And(
+                        AdvSimd.CompareEqual(v, v),
+                        AdvSimd.CompareLessThan(AdvSimd.Abs(v), vPosInf));
+                    vMin = AdvSimd.Min(vMin, AdvSimd.BitwiseSelect(finiteMask, v, vPosInf));
+                    vMax = AdvSimd.Max(vMax, AdvSimd.BitwiseSelect(finiteMask, v, vNegInf));
+                }
+            }
+
+            min = AdvSimd.Arm64.MinAcross(vMin).ToScalar();
+            max = AdvSimd.Arm64.MaxAcross(vMax).ToScalar();
         }
 
         for (; i < data.Length; i++)
