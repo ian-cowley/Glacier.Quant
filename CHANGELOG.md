@@ -2,6 +2,12 @@
 
 All notable changes to `Glacier.Quant` are documented here.
 
+## v1.7.0 (2026-12-21)
+
+- Added ARM64 NEON (`AdvSimd`/`AdvSimd.Arm64`) hot paths across `AffineQuantizer` (`QuantizeSliceAdvSimd`, `QuantizeSliceAdvSimdUInt8`), `AwqCalibrator`, `HadamardTransform` (`FwhtSylvesterAllBlocksAdvSimd`), `Htq2Htq3SimdKernels` (`GemvHtq2AdvSimdCore`, `GemvHtq3AdvSimdCore`, inline `ConvertFourHalfToSingleAdvSimd`), `NariQTrellisCodec`, and `SimdQuantizer` (`QuantizeRowQ4_KAdvSimd`, Q8_0/FP8 E4M3 helpers), with Apple M6 parity tests (`Arm64NeonParityTests.cs`).
+- Updated `Glacier.Strix` references to `Glacier.Engine` in `README.md`, `CsvSvdSidecarBuilder.cs`, and `Htq2Htq3SimdKernels.cs`.
+- Apple M6 NEON benchmarks (`.NET 10.0.16`, `macOS 27.3.0`, single-thread Release medians): `hadamard_sylvester_256` (`256x256`) at `0.0122 ms` (`21.49 GB/s`, `7.57x` vs scalar), `q8_0_quantize` at `15.70 GB/s` (`5.42x`), `q8_0_dequantize` at `55.78 GB/s` (`4.80x`), `q4_k_quantize` at `9.329 GB/s` (`3.83x`), `q4_k_dequantize` at `56.99 GB/s` (`4.70x`), `fp8_e4m3_quantize` at `6.620 GB/s` (`4.57x`), `fp8_e4m3_dequantize` at `14.64 GB/s` (`1.35x`), `htq2_gemv_soa` (`1024x1024`) at `31.44 GFLOPS` (`3.23x`), `htq3_gemv_soa` (`1024x1024`) at `22.45 GFLOPS` (`3.76x`), and `nariq_dot_tile_row` (`4096x16`) at `318.75 M rows/s` (`3.02x`).
+
 ## v1.6.1
 
 - Accelerated `QuantizedGemmInt8` with `AvxVnniInt8.V512`, `AvxVnni` (`vpdpbusd` with `0x80` bias identity), `Avx2`, and ARM64 `Dp.DotProduct` (`sdot`/`udot`) + `AdvSimd.Arm64` paths.
