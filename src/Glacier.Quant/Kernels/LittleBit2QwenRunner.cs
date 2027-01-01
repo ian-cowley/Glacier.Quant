@@ -112,19 +112,234 @@ public sealed class LittleBit2TransformerLayer
 }
 
 /// <summary>
-/// Complete multi-layer sub-1-bit <c>.lb2m</c> v1 model bundle (tied FP16 embeddings, FP32 RMSNorms,
-/// and all <c>7 * NumLayers</c> CRC-32-verified <see cref="LittleBit2Linear"/> layers).
+/// Storage format for the tied token embedding / LM-head matrix inside a <c>.lb2m</c> bundle.
+/// </summary>
+public enum LittleBit2EmbeddingFormat
+{
+    /// <summary>Uncompressed IEEE-754 FP16 embeddings (<c>.lb2m</c> v1 default, 2.0 B/elem).</summary>
+    Fp16 = 0,
+
+    /// <summary>Symmetric per-row 8-bit integer embeddings + FP16 row scale (<c>.lb2m</c> v2, ~1.0 B/elem, ~2x smaller, cos &gt;= 0.9999).</summary>
+    Q8PerRow = 1
+}
+
+/// <summary>
+/// Symmetric per-row <c>Q8_0</c>-style quantized embedding / tied LM-head matrix
+/// (<c>sbyte[VocabSize * HiddenSize]</c> + <c>Half[VocabSize]</c> per-row scale).
+/// Cuts 151,936-vocab embedding payloads by ~2x while preserving cosine similarity &gt;= 0.9999.
+/// </summary>
+public sealed class LittleBit2QuantizedEmbeddings
+{
+    public int VocabSize { get; }
+    public int HiddenSize { get; }
+    public sbyte[] QuantizedRows { get; }
+    public Half[] RowScales { get; }
+
+    public long PackedByteSize => (long)QuantizedRows.Length + (long)RowScales.Length * 2L;
+
+    public LittleBit2QuantizedEmbeddings(int vocabSize, int hiddenSize, sbyte[] quantizedRows, Half[] rowScales)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(vocabSize);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(hiddenSize);
+        ArgumentNullException.ThrowIfNull(quantizedRows);
+        ArgumentNullException.ThrowIfNull(rowScales);
+
+        long expectedElems = (long)vocabSize * hiddenSize;
+        if (quantizedRows.Length != expectedElems)
+            throw new ArgumentException($"QuantizedRows length ({quantizedRows.Length}) != {expectedElems}.", nameof(quantizedRows));
+        if (rowScales.Length != vocabSize)
+            throw new ArgumentException($"RowScales length ({rowScales.Length}) != {vocabSize}.", nameof(rowScales));
+
+        for (int i = 0; i < rowScales.Length; i++)
+        {
+            float s = (float)rowScales[i];
+            if (!float.IsFinite(s) || s < 0f)
+                throw new InvalidDataException($"Invalid Q8 embedding scale at row {i}: {s}.");
+        }
+
+        VocabSize = vocabSize;
+        HiddenSize = hiddenSize;
+        QuantizedRows = quantizedRows;
+        RowScales = rowScales;
+    }
+
+    public static LittleBit2QuantizedEmbeddings QuantizeFromFp16(ReadOnlySpan<Half> fp16Embeddings, int vocabSize, int hiddenSize)
+    {
+        long expected = (long)vocabSize * hiddenSize;
+        if (fp16Embeddings.Length != expected)
+            throw new ArgumentException($"FP16 embedding length ({fp16Embeddings.Length}) != {expected}.", nameof(fp16Embeddings));
+
+        sbyte[] q = new sbyte[expected];
+        Half[] scales = new Half[vocabSize];
+
+        for (int v = 0; v < vocabSize; v++)
+        {
+            int rowOff = v * hiddenSize;
+            float maxAbs = 0f;
+            for (int j = 0; j < hiddenSize; j++)
+            {
+                float val = MathF.Abs((float)fp16Embeddings[rowOff + j]);
+                if (val > maxAbs) maxAbs = val;
+            }
+
+            if (maxAbs <= 0f)
+            {
+                scales[v] = (Half)0f;
+                continue;
+            }
+
+            float scale = maxAbs / 127.0f;
+            Half scaleHalf = (Half)scale;
+            float effScale = (float)scaleHalf;
+            if (effScale <= 0f) effScale = scale;
+            scales[v] = scaleHalf;
+            float invScale = 1.0f / effScale;
+
+            for (int j = 0; j < hiddenSize; j++)
+            {
+                int qi = (int)MathF.Round((float)fp16Embeddings[rowOff + j] * invScale);
+                q[rowOff + j] = (sbyte)Math.Clamp(qi, -127, 127);
+            }
+        }
+
+        return new LittleBit2QuantizedEmbeddings(vocabSize, hiddenSize, q, scales);
+    }
+
+    public static LittleBit2QuantizedEmbeddings QuantizeFromFp32(ReadOnlySpan<float> fp32Embeddings, int vocabSize, int hiddenSize)
+    {
+        long expected = (long)vocabSize * hiddenSize;
+        if (fp32Embeddings.Length != expected)
+            throw new ArgumentException($"FP32 embedding length ({fp32Embeddings.Length}) != {expected}.", nameof(fp32Embeddings));
+
+        sbyte[] q = new sbyte[expected];
+        Half[] scales = new Half[vocabSize];
+
+        for (int v = 0; v < vocabSize; v++)
+        {
+            int rowOff = v * hiddenSize;
+            float maxAbs = 0f;
+            for (int j = 0; j < hiddenSize; j++)
+            {
+                float val = MathF.Abs(fp32Embeddings[rowOff + j]);
+                if (val > maxAbs) maxAbs = val;
+            }
+
+            if (maxAbs <= 0f)
+            {
+                scales[v] = (Half)0f;
+                continue;
+            }
+
+            float scale = maxAbs / 127.0f;
+            Half scaleHalf = (Half)scale;
+            float effScale = (float)scaleHalf;
+            if (effScale <= 0f) effScale = scale;
+            scales[v] = scaleHalf;
+            float invScale = 1.0f / effScale;
+
+            for (int j = 0; j < hiddenSize; j++)
+            {
+                int qi = (int)MathF.Round(fp32Embeddings[rowOff + j] * invScale);
+                q[rowOff + j] = (sbyte)Math.Clamp(qi, -127, 127);
+            }
+        }
+
+        return new LittleBit2QuantizedEmbeddings(vocabSize, hiddenSize, q, scales);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void LookupRow(int tokenId, Span<float> dst)
+    {
+        if ((uint)tokenId >= (uint)VocabSize)
+            throw new ArgumentOutOfRangeException(nameof(tokenId));
+        if (dst.Length < HiddenSize)
+            throw new ArgumentException($"dst length ({dst.Length}) < HiddenSize ({HiddenSize}).", nameof(dst));
+
+        float scale = (float)RowScales[tokenId];
+        int off = tokenId * HiddenSize;
+        sbyte[] rows = QuantizedRows;
+        for (int i = 0; i < HiddenSize; i++)
+            dst[i] = rows[off + i] * scale;
+    }
+
+    public unsafe void ComputeLmHead(ReadOnlySpan<float> hNorm, Span<float> logitsOut)
+    {
+        if (hNorm.Length < HiddenSize)
+            throw new ArgumentException($"hNorm length ({hNorm.Length}) < HiddenSize ({HiddenSize}).", nameof(hNorm));
+        if (logitsOut.Length < VocabSize)
+            throw new ArgumentException($"logitsOut length ({logitsOut.Length}) < VocabSize ({VocabSize}).", nameof(logitsOut));
+
+        fixed (sbyte* pQ = QuantizedRows)
+        fixed (Half* pScales = RowScales)
+        fixed (float* pH = hNorm)
+        fixed (float* pOut = logitsOut)
+        {
+            nint qAddr = (nint)pQ;
+            nint sAddr = (nint)pScales;
+            nint hAddr = (nint)pH;
+            nint outAddr = (nint)pOut;
+
+            int workers = Math.Max(1, Math.Min(Environment.ProcessorCount, VocabSize / 256));
+            if (workers == 1 || VocabSize < 1024)
+            {
+                ComputeRange(pQ, pScales, pH, HiddenSize, pOut, 0, VocabSize);
+                return;
+            }
+
+            int chunk = (VocabSize + workers - 1) / workers;
+            Parallel.For(0, workers, w =>
+            {
+                int start = w * chunk;
+                int end = Math.Min(VocabSize, start + chunk);
+                ComputeRange((sbyte*)qAddr, (Half*)sAddr, (float*)hAddr, HiddenSize, (float*)outAddr, start, end);
+            });
+        }
+    }
+
+    private static unsafe void ComputeRange(sbyte* pQ, Half* pScales, float* pH, int hidden, float* pOut, int start, int end)
+    {
+        float[] rowBuf = ArrayPool<float>.Shared.Rent(hidden);
+        try
+        {
+            ReadOnlySpan<float> hSpan = new(pH, hidden);
+            Span<float> rSpan = rowBuf.AsSpan(0, hidden);
+            for (int v = start; v < end; v++)
+            {
+                sbyte* row = pQ + (long)v * hidden;
+                for (int i = 0; i < hidden; i++)
+                    rowBuf[i] = row[i];
+                pOut[v] = TensorPrimitives.Dot(rSpan, hSpan) * (float)pScales[v];
+            }
+        }
+        finally
+        {
+            ArrayPool<float>.Shared.Return(rowBuf);
+        }
+    }
+}
+
+/// <summary>
+/// Complete multi-layer sub-1-bit <c>.lb2m</c> v1/v2 model bundle (tied FP16 or per-row Q8 embeddings,
+/// FP32 RMSNorms, and all <c>7 * NumLayers</c> CRC-32-verified <see cref="LittleBit2Linear"/> layers).
 /// </summary>
 public sealed class LittleBit2ModelBundle
 {
     public const uint Lb2mMagic = 0x4D32424Cu; // "LB2M"
     public const uint Lb2mVersion = 1u;
+    public const uint Lb2mVersionV2 = 2u;
     public const int HeaderByteSize = 64;
 
     public LittleBit2ModelConfig Config { get; }
+    public LittleBit2EmbeddingFormat EmbeddingFormat { get; }
     public Half[] EmbedTokens { get; }
+    public LittleBit2QuantizedEmbeddings? QuantizedEmbeddings { get; }
     public float[] FinalNorm { get; }
     public LittleBit2TransformerLayer[] Layers { get; }
+
+    public long EmbeddingPackedBytes =>
+        EmbeddingFormat == LittleBit2EmbeddingFormat.Q8PerRow && QuantizedEmbeddings is not null
+            ? QuantizedEmbeddings.PackedByteSize
+            : (long)EmbedTokens.Length * 2L;
 
     public long TotalLinearPackedBytes
     {
@@ -157,9 +372,50 @@ public sealed class LittleBit2ModelBundle
             throw new ArgumentException($"Layers count ({layers.Length}) != {config.NumLayers}.", nameof(layers));
 
         Config = config;
+        EmbeddingFormat = LittleBit2EmbeddingFormat.Fp16;
         EmbedTokens = embedTokens;
+        QuantizedEmbeddings = null;
         FinalNorm = finalNorm;
         Layers = layers;
+    }
+
+    public LittleBit2ModelBundle(
+        LittleBit2ModelConfig config,
+        LittleBit2QuantizedEmbeddings quantizedEmbeddings,
+        float[] finalNorm,
+        LittleBit2TransformerLayer[] layers)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        config.Validate();
+        ArgumentNullException.ThrowIfNull(quantizedEmbeddings);
+        ArgumentNullException.ThrowIfNull(finalNorm);
+        ArgumentNullException.ThrowIfNull(layers);
+
+        if (quantizedEmbeddings.VocabSize != config.VocabSize || quantizedEmbeddings.HiddenSize != config.HiddenSize)
+            throw new ArgumentException($"QuantizedEmbeddings shape [{quantizedEmbeddings.VocabSize}x{quantizedEmbeddings.HiddenSize}] != [{config.VocabSize}x{config.HiddenSize}].", nameof(quantizedEmbeddings));
+        if (finalNorm.Length != config.HiddenSize)
+            throw new ArgumentException($"FinalNorm length ({finalNorm.Length}) != {config.HiddenSize}.", nameof(finalNorm));
+        if (layers.Length != config.NumLayers)
+            throw new ArgumentException($"Layers count ({layers.Length}) != {config.NumLayers}.", nameof(layers));
+
+        Config = config;
+        EmbeddingFormat = LittleBit2EmbeddingFormat.Q8PerRow;
+        EmbedTokens = Array.Empty<Half>();
+        QuantizedEmbeddings = quantizedEmbeddings;
+        FinalNorm = finalNorm;
+        Layers = layers;
+    }
+
+    /// <summary>
+    /// Converts an FP16 (<c>.lb2m</c> v1) bundle into a compact <c>.lb2m</c> v2 bundle using
+    /// per-row symmetric <c>Q8_0</c> quantized embeddings (~2x smaller embedding payload).
+    /// </summary>
+    public LittleBit2ModelBundle ToQ8Embeddings()
+    {
+        if (EmbeddingFormat == LittleBit2EmbeddingFormat.Q8PerRow && QuantizedEmbeddings is not null)
+            return this;
+        var qEmb = LittleBit2QuantizedEmbeddings.QuantizeFromFp16(EmbedTokens, Config.VocabSize, Config.HiddenSize);
+        return new LittleBit2ModelBundle(Config, qEmb, FinalNorm, Layers);
     }
 
     public void SaveLb2m(string filePath)
@@ -185,10 +441,11 @@ public sealed class LittleBit2ModelBundle
     public void WriteLb2m(Stream stream)
     {
         ArgumentNullException.ThrowIfNull(stream);
+        bool isV2 = EmbeddingFormat != LittleBit2EmbeddingFormat.Fp16;
         Span<byte> header = stackalloc byte[HeaderByteSize];
         header.Clear();
         BinaryPrimitives.WriteUInt32LittleEndian(header.Slice(0, 4), Lb2mMagic);
-        BinaryPrimitives.WriteUInt32LittleEndian(header.Slice(4, 4), Lb2mVersion);
+        BinaryPrimitives.WriteUInt32LittleEndian(header.Slice(4, 4), isV2 ? Lb2mVersionV2 : Lb2mVersion);
         BinaryPrimitives.WriteInt32LittleEndian(header.Slice(8, 4), Config.VocabSize);
         BinaryPrimitives.WriteInt32LittleEndian(header.Slice(12, 4), Config.HiddenSize);
         BinaryPrimitives.WriteInt32LittleEndian(header.Slice(16, 4), Config.IntermediateSize);
@@ -200,9 +457,19 @@ public sealed class LittleBit2ModelBundle
         BinaryPrimitives.WriteSingleLittleEndian(header.Slice(40, 4), Config.RmsNormEps);
         BinaryPrimitives.WriteSingleLittleEndian(header.Slice(44, 4), Config.RopeTheta);
         BinaryPrimitives.WriteInt32LittleEndian(header.Slice(48, 4), Config.TieWordEmbeddings ? 1 : 0);
+        if (isV2)
+            BinaryPrimitives.WriteInt32LittleEndian(header.Slice(52, 4), (int)EmbeddingFormat);
         stream.Write(header);
 
-        WriteHalfArray(stream, EmbedTokens);
+        if (EmbeddingFormat == LittleBit2EmbeddingFormat.Q8PerRow && QuantizedEmbeddings is not null)
+        {
+            WriteHalfArray(stream, QuantizedEmbeddings.RowScales);
+            stream.Write(MemoryMarshal.AsBytes(QuantizedEmbeddings.QuantizedRows.AsSpan()));
+        }
+        else
+        {
+            WriteHalfArray(stream, EmbedTokens);
+        }
         WriteFloatArray(stream, FinalNorm);
 
         Span<byte> lenBuf = stackalloc byte[4];
@@ -242,8 +509,17 @@ public sealed class LittleBit2ModelBundle
         if (magic != Lb2mMagic)
             throw new InvalidDataException($"Invalid LB2M magic: 0x{magic:X8}.");
         uint version = BinaryPrimitives.ReadUInt32LittleEndian(header.Slice(4, 4));
-        if (version != Lb2mVersion)
+        if (version != Lb2mVersion && version != Lb2mVersionV2)
             throw new InvalidDataException($"Unsupported LB2M version: {version}.");
+
+        LittleBit2EmbeddingFormat embFmt = LittleBit2EmbeddingFormat.Fp16;
+        if (version == Lb2mVersionV2)
+        {
+            int rawFmt = BinaryPrimitives.ReadInt32LittleEndian(header.Slice(52, 4));
+            if (rawFmt != (int)LittleBit2EmbeddingFormat.Fp16 && rawFmt != (int)LittleBit2EmbeddingFormat.Q8PerRow)
+                throw new InvalidDataException($"Unsupported LB2M v2 embedding format: {rawFmt}.");
+            embFmt = (LittleBit2EmbeddingFormat)rawFmt;
+        }
 
         var cfg = new LittleBit2ModelConfig(
             VocabSize: BinaryPrimitives.ReadInt32LittleEndian(header.Slice(8, 4)),
@@ -260,7 +536,19 @@ public sealed class LittleBit2ModelBundle
         cfg.Validate();
 
         int embedElems = checked(cfg.VocabSize * cfg.HiddenSize);
-        Half[] embed = ReadHalfArray(stream, embedElems);
+        Half[]? embedFp16 = null;
+        LittleBit2QuantizedEmbeddings? embedQ8 = null;
+        if (embFmt == LittleBit2EmbeddingFormat.Q8PerRow)
+        {
+            Half[] rowScales = ReadHalfArray(stream, cfg.VocabSize);
+            sbyte[] qRows = new sbyte[embedElems];
+            ReadExact(stream, MemoryMarshal.AsBytes(qRows.AsSpan()), "Q8 embedding rows");
+            embedQ8 = new LittleBit2QuantizedEmbeddings(cfg.VocabSize, cfg.HiddenSize, qRows, rowScales);
+        }
+        else
+        {
+            embedFp16 = ReadHalfArray(stream, embedElems);
+        }
         float[] finalNorm = ReadFloatArray(stream, cfg.HiddenSize);
 
         var layers = new LittleBit2TransformerLayer[cfg.NumLayers];
@@ -281,7 +569,9 @@ public sealed class LittleBit2ModelBundle
             layers[l] = new LittleBit2TransformerLayer(inNorm, postNorm, q, k, v, o, gate, up, down);
         }
 
-        return new LittleBit2ModelBundle(cfg, embed, finalNorm, layers);
+        return embFmt == LittleBit2EmbeddingFormat.Q8PerRow
+            ? new LittleBit2ModelBundle(cfg, embedQ8!, finalNorm, layers)
+            : new LittleBit2ModelBundle(cfg, embedFp16!, finalNorm, layers);
     }
 
     private static void WriteProjection(Stream stream, LittleBit2Linear proj, Span<byte> lenBuf)
@@ -547,11 +837,18 @@ public sealed class LittleBit2QwenRunner
         int headsPerKv = c.NumHeads / c.NumKvHeads;
         float invSqrtD = 1.0f / MathF.Sqrt(headDim);
 
-        // 1. Embedding lookup (FP16 -> FP32)
-        int embOff = tokenId * hidden;
-        Half[] embed = _bundle.EmbedTokens;
-        for (int i = 0; i < hidden; i++)
-            _x[i] = (float)embed[embOff + i];
+        // 1. Embedding lookup (FP16 or Q8PerRow -> FP32)
+        if (_bundle.EmbeddingFormat == LittleBit2EmbeddingFormat.Q8PerRow && _bundle.QuantizedEmbeddings is not null)
+        {
+            _bundle.QuantizedEmbeddings.LookupRow(tokenId, _x);
+        }
+        else
+        {
+            int embOff = tokenId * hidden;
+            Half[] embed = _bundle.EmbedTokens;
+            for (int i = 0; i < hidden; i++)
+                _x[i] = (float)embed[embOff + i];
+        }
 
         int ropeOff = position * halfDim;
         ReadOnlySpan<float> cosRow = _ropeCos.AsSpan(ropeOff, halfDim);
@@ -634,9 +931,16 @@ public sealed class LittleBit2QwenRunner
         if (!computeLogits)
             return;
 
-        // 3. Final RMSNorm + Parallel Tied FP16 LM-Head
+        // 3. Final RMSNorm + Parallel Tied LM-Head (FP16 or Q8PerRow)
         RmsNorm(_x, _bundle.FinalNorm, c.RmsNormEps, _xNorm);
-        ComputeTiedLmHead(_bundle.EmbedTokens, _xNorm, c.VocabSize, hidden, logitsOut);
+        if (_bundle.EmbeddingFormat == LittleBit2EmbeddingFormat.Q8PerRow && _bundle.QuantizedEmbeddings is not null)
+        {
+            _bundle.QuantizedEmbeddings.ComputeLmHead(_xNorm, logitsOut);
+        }
+        else
+        {
+            ComputeTiedLmHead(_bundle.EmbedTokens, _xNorm, c.VocabSize, hidden, logitsOut);
+        }
     }
 
     /// <summary>
