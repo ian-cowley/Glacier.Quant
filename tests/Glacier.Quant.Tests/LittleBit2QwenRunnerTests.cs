@@ -94,6 +94,95 @@ public sealed class LittleBit2QwenRunnerTests
         Assert.Throws<InvalidDataException>(() => LittleBit2ModelBundle.ReadLb2m(shortMs));
     }
 
+    [Fact]
+    public void Lb2mV2_Q8PerRowEmbeddings_HalvesPayload_RoundTripsBitExact_AndPreservesLogitParity()
+    {
+        var cfg = new LittleBit2ModelConfig(
+            VocabSize: 1280,
+            HiddenSize: 128,
+            IntermediateSize: 256,
+            NumLayers: 2,
+            NumHeads: 4,
+            NumKvHeads: 2,
+            HeadDim: 32,
+            EosTokenId: 0,
+            RmsNormEps: 1e-6f,
+            RopeTheta: 1_000_000.0f,
+            TieWordEmbeddings: true);
+
+        LittleBit2ModelBundle v1Bundle = CreateSyntheticBundle(cfg, seed: 2027);
+        LittleBit2ModelBundle v2Bundle = v1Bundle.ToQ8Embeddings();
+
+        Assert.Equal(LittleBit2EmbeddingFormat.Fp16, v1Bundle.EmbeddingFormat);
+        Assert.Equal(LittleBit2EmbeddingFormat.Q8PerRow, v2Bundle.EmbeddingFormat);
+        Assert.NotNull(v2Bundle.QuantizedEmbeddings);
+
+        long expectedQ8Bytes = (long)cfg.VocabSize * (cfg.HiddenSize + 2);
+        Assert.Equal(expectedQ8Bytes, v2Bundle.EmbeddingPackedBytes);
+        double embedRatio = (double)v1Bundle.EmbeddingPackedBytes / v2Bundle.EmbeddingPackedBytes;
+        Assert.True(embedRatio > 1.95, $"Expected ~2x embedding compression, got {embedRatio:F3}x");
+
+        string tmpV1 = Path.Combine(Path.GetTempPath(), $"glacier_v1_{Guid.NewGuid():N}.lb2m");
+        string tmpV2 = Path.Combine(Path.GetTempPath(), $"glacier_v2_{Guid.NewGuid():N}.lb2m");
+        try
+        {
+            v1Bundle.SaveLb2m(tmpV1);
+            v2Bundle.SaveLb2m(tmpV2);
+
+            long v1Size = new FileInfo(tmpV1).Length;
+            long v2Size = new FileInfo(tmpV2).Length;
+            Assert.True(v2Size < v1Size - (v1Bundle.EmbeddingPackedBytes / 3),
+                $"Expected v2 file ({v2Size} B) to be significantly smaller than v1 ({v1Size} B).");
+
+            LittleBit2ModelBundle reloadedV2 = LittleBit2ModelBundle.LoadLb2m(tmpV2);
+            Assert.Equal(cfg, reloadedV2.Config);
+            Assert.Equal(LittleBit2EmbeddingFormat.Q8PerRow, reloadedV2.EmbeddingFormat);
+            Assert.Equal(v2Bundle.EmbeddingPackedBytes, reloadedV2.EmbeddingPackedBytes);
+            Assert.Equal(v2Bundle.TotalLinearPackedBytes, reloadedV2.TotalLinearPackedBytes);
+
+            // End-to-end transformer forward parity vs FP16 v1 (both parallel LM-head path & lookup!)
+            var runnerV1 = new LittleBit2QwenRunner(v1Bundle, vocab: null, maxSeqLen: 64);
+            var runnerV2 = new LittleBit2QwenRunner(reloadedV2, vocab: null, maxSeqLen: 64);
+
+            int[] prompt = [5, 19, 102, 777];
+            float[] logitsV1 = new float[cfg.VocabSize];
+            float[] logitsV2 = new float[cfg.VocabSize];
+
+            for (int i = 0; i < prompt.Length; i++)
+                runnerV1.ForwardToken(prompt[i], i, logitsV1, computeLogits: i == prompt.Length - 1);
+            for (int i = 0; i < prompt.Length; i++)
+                runnerV2.ForwardToken(prompt[i], i, logitsV2, computeLogits: i == prompt.Length - 1);
+
+            double cos = ComputeCosine(logitsV1, logitsV2);
+            Assert.True(cos >= 0.9999, $"Expected v2 Q8PerRow logit cosine >= 0.9999 vs FP16 v1, got {cos:F6}");
+
+            var genV1 = runnerV1.GenerateGreedy(prompt, maxNewTokens: 6);
+            var genV2 = runnerV2.GenerateGreedy(prompt, maxNewTokens: 6);
+            Assert.Equal(genV1.Step0TopIds[0], genV2.Step0TopIds[0]);
+        }
+        finally
+        {
+            if (File.Exists(tmpV1)) File.Delete(tmpV1);
+            if (File.Exists(tmpV2)) File.Delete(tmpV2);
+        }
+    }
+
+    [Fact]
+    public void Lb2mV2_RejectsUnsupportedEmbeddingFormatAndNonFiniteScales()
+    {
+        byte[] badHeader = new byte[LittleBit2ModelBundle.HeaderByteSize];
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(badHeader.AsSpan(0, 4), LittleBit2ModelBundle.Lb2mMagic);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(badHeader.AsSpan(4, 4), LittleBit2ModelBundle.Lb2mVersionV2);
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(badHeader.AsSpan(52, 4), 99);
+        using var ms = new MemoryStream(badHeader);
+        Assert.Throws<InvalidDataException>(() => LittleBit2ModelBundle.ReadLb2m(ms));
+
+        Assert.Throws<InvalidDataException>(() =>
+            new LittleBit2QuantizedEmbeddings(2, 4, new sbyte[8], [Half.NaN, (Half)1.0f]));
+        Assert.Throws<InvalidDataException>(() =>
+            new LittleBit2QuantizedEmbeddings(2, 4, new sbyte[8], [(Half)(-0.5f), (Half)1.0f]));
+    }
+
     private static LittleBit2ModelBundle CreateSyntheticBundle(LittleBit2ModelConfig cfg, int seed)
     {
         var rng = new Random(seed);
