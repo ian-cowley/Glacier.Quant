@@ -2,6 +2,22 @@
 
 All notable changes to `Glacier.Quant` are documented here.
 
+## v1.11.0 (2027-01-01)
+
+- **`.lb2m` v2 `Q8PerRow` Quantized Embeddings (`PR #57`):** Added `LittleBit2EmbeddingFormat` (`Fp16=0`, `Q8PerRow=1`), `LittleBit2QuantizedEmbeddings` (`sbyte[]` + `Half[]` row scales, `LookupRow`, multi-threaded pinned `ComputeLmHead`), backward-compatible `.lb2m` v1/v2 `ReadLb2m`/`WriteLb2m`, and `LittleBit2ModelBundle.ToQ8Embeddings()`. Cuts 151,936-vocab embeddings `1.996x` (`0.5B`: `272.3 -> 136.4 MB`; `3B`: `622.3 -> 311.5 MB`) with `cos >= 0.9999` and exact greedy top-1 match vs FP16 (`375/375` Release tests).
+
+## v1.10.0 (2027-01-01)
+
+- **Live Sub-1-Bit CPU Generation Runtime (`PR #55`):** Added `LittleBit2ModelBundle.LoadLb2m()` (CRC-32-verified `.lb2m` v1 loader) and zero-reflection Native AOT `LittleBit2QwenRunner` (tied LM head with pinned `Parallel.For`, SignXOR and BP8-XNOR dispatch, sampled & greedy generation). Verified end-to-end against Colab T4 full-scale `Qwen2.5-0.5B` STE QAT (`0.8766 BPW` / `37.50 MB`, `18.25x` compression, WikiText-2 PPL `118,654.87 -> 64.6664`): `238.2 ms` load, `96/96` exact greedy match vs PyTorch FP32, `22.80–29.35 tok/s` SignXOR / `23.63–25.16 tok/s` BP8-XNOR on CPU (`373/373` Release tests).
+
+## v1.9.0 (2026-12-31)
+
+- **Clean-Room LittleBit-2 Sub-1-Bit XNOR SIMD Runtime (`PR #53`):** Added `LittleBit2Linear` (Dual-SVID encoder/decoder, exact Sign-XOR SIMD GEMV/GEMM `cos=1.00000000`, 4-row register-blocked `ulong` XNOR-popcount microkernel with `BitOperations.PopCount` + AVX2 `vpshufb`/`vpsadbw` + ARM64 NEON `AdvSimd.PopCount`, `134.5 GOPS` BinXNOR / `30.9 GOPS` BP8-XNOR at `0.600 BPW` / `25.77x` compression, CRC-32-checked `.lb2` v1 codec; `371/371` Release tests).
+
+## v1.8.0 (2026-12-28)
+
+- **EoRA-Eig, TQ3 Key Centering, ExactBitHead & HIGGS Linearity Allocator (`PR #47`, `PR #49`, `PR #51`):** Added fine-tuning-free eigenspace low-rank compensation (`EoRaCalibrator`), `Tq3KeyCentering`, `ExactBitHeadPacker`, and `HiggsLinearityAllocator` exact MCKP bit-budget solver with ultra-low-bit guard.
+
 ## v1.7.0 (2026-12-21)
 
 - Added ARM64 NEON (`AdvSimd`/`AdvSimd.Arm64`) hot paths across `AffineQuantizer` (`QuantizeSliceAdvSimd`, `QuantizeSliceAdvSimdUInt8`), `AwqCalibrator`, `HadamardTransform` (`FwhtSylvesterAllBlocksAdvSimd`), `Htq2Htq3SimdKernels` (`GemvHtq2AdvSimdCore`, `GemvHtq3AdvSimdCore`, inline `ConvertFourHalfToSingleAdvSimd`), `NariQTrellisCodec`, and `SimdQuantizer` (`QuantizeRowQ4_KAdvSimd`, Q8_0/FP8 E4M3 helpers), with Apple M6 parity tests (`Arm64NeonParityTests.cs`).
